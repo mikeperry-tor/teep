@@ -91,6 +91,20 @@ when its value is empty or cannot be decoded. Text inside a quoted
 value does not declare a parameter. Multiple files can use the same
 file field name.
 
+### Response checks
+
+In `/events`, each entry in `models` can include `exchange_checks`.
+For each evaluated factor, `passed`, `allowed_failures` and
+`enforced_failures` count results since startup. The dashboard shows
+failures even after the cached report expires or teep removes it.
+Each attempt can contribute checks. A missing result gives no evidence
+of success. The counters include no request identifiers.
+
+The enforcement setting describes factor policy. An allowed failure
+does not permit teep to release a response that fails authentication.
+See [response handling](transport/README.md) and the
+[forwarded request gap](attestation_gaps/aci_gateway.md#changes-to-the-forwarded-request).
+
 ### Chat Completions Reasoning Diagnostics and Repairs
 
 For `/v1/chat/completions`, teep inspects OpenAI-compatible `messages[]` metadata for reasoning-field preservation before forwarding the request upstream. This applies across providers. The inspection is limited to structured metadata: roles, message counts, reasoning field presence, reasoning string lengths, tool-call/tool-result shape, and known chat-template control flags. Teep does not log message text, tool arguments, or reasoning text.

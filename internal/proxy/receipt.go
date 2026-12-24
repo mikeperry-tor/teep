@@ -270,12 +270,17 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		}
 		return s.receiptFailed(ctx, input, result, "receipt_rejected", err, true)
 	}
-	if !receipt.TransformationVerified(check) {
-		if !allowsUnverifiedTransformation(value.report) {
-			return s.receiptFailed(ctx, input, result, "receipt_transformation_failed", errors.New("cannot verify the forwarded request"), delivered)
+	ms := s.authorizedStats(input)
+	ms.exchange.record(attestation.FactorACIReceiptVerified, true, true)
+	const factor = attestation.FactorACIRequestTransformationVerified
+	if receipt.TransformationVerified(check) {
+		ms.exchange.record(factor, true, false)
+	} else {
+		enforced := exchangeEnforced(value.report, factor)
+		ms.exchangeFailure(ctx, s.authorizations.log(), input.provider.Name, input.key.Model(), factor, enforced)
+		if enforced {
+			return s.rejectReceipt(ctx, input, result, "receipt_transformation_failed", errors.New("cannot verify the forwarded request"), delivered)
 		}
-		s.authorizations.log().WarnContext(ctx, "cannot verify the forwarded request",
-			"provider", input.provider.Name, "factor", attestation.FactorACIRequestTransformationVerified)
 	}
 	// Log only the number of unknown members in a receipt
 	// that verified.
@@ -289,21 +294,15 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 	return nil
 }
 
-// The authorization report owns the policy. A request outcome must not
-// change the policy or stand in for another request's receipt.
-func allowsUnverifiedTransformation(report *attestation.VerificationReport) bool {
-	for _, f := range report.Factors {
-		if f.Name == attestation.FactorACIRequestTransformationVerified {
-			return !f.Enforced
-		}
-	}
-	return false
+func (s *Server) receiptFailed(ctx context.Context, input *authorizedRequest, result *authorizedResponse, reason string, err error, invalidate bool) error {
+	const factor = attestation.FactorACIReceiptVerified
+	s.authorizedStats(input).exchangeFailure(ctx, s.authorizations.log(), input.provider.Name, input.key.Model(), factor, exchangeEnforced(result.authorization.report, factor))
+	return s.rejectReceipt(ctx, input, result, reason, err, invalidate)
 }
 
-// receiptFailed logs a failed receipt check at error level and returns its
-// error. When invalidate is true, the authorization generation that the
-// request used ends.
-func (s *Server) receiptFailed(ctx context.Context, input *authorizedRequest, result *authorizedResponse, reason string, err error, invalidate bool) error {
+// A failed receipt or an enforced transformation failure can end only
+// the authorization generation that the request used.
+func (s *Server) rejectReceipt(ctx context.Context, input *authorizedRequest, result *authorizedResponse, reason string, err error, invalidate bool) error {
 	removed := false
 	if invalidate {
 		removed = s.authorizations.deleteGeneration(input.key, result.authorization.generation)

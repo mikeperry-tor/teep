@@ -322,6 +322,7 @@ func (s *Server) prepareAuthorizedRequest(ctx context.Context, input *authorized
 // authorization generation that the request used.
 func (s *Server) confirmE2EE(input *authorizedRequest, value *authorization) {
 	const detail = "E2EE roundtrip succeeded via proxy"
+	s.authorizedStats(input).exchange.record(attestation.FactorE2EEUsable, true, false)
 	value.report.MarkE2EEUsable(detail)
 	s.authorizations.promote(input.key, value.generation, detail)
 }
@@ -423,6 +424,7 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 	resp := ur.Resp
 	var body io.Reader = resp.Body
 	invalidate := func(reason string) {
+		s.authorizedStats(input).exchangeFailure(ctx, s.authorizations.log(), input.provider.Name, input.key.Model(), attestation.FactorE2EEUsable, exchangeEnforced(result.authorization.report, attestation.FactorE2EEUsable))
 		removed := s.rejectResponseAuthorization(input.key, result.authorization.generation)
 		s.logAuthorizationRejection(ctx, input, result.authorization, reason, removed, removed)
 	}
@@ -498,7 +500,7 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 			result.relayDiagnostics = responseFailureDiagnostics(progress, writer)
 		}
 	}
-	recordTokPerSec(s.stats.getModelStats(input.key.ProviderName(), input.key.Model()+"@"+input.key.Authority()), streamStats)
+	recordTokPerSec(s.authorizedStats(input), streamStats)
 	if errors.Is(err, e2ee.ErrDecryptionFailed) {
 		invalidate("response_decryption")
 	}
@@ -540,7 +542,7 @@ func (s *Server) handleAuthorizedEndpoint(ctx context.Context, w http.ResponseWr
 			s.authorizations.log().LogAttrs(ctx, slog.LevelWarn, "authorized inference failed", attrs...)
 		}
 		s.stats.errors.Add(1)
-		s.stats.getModelStats(input.key.ProviderName(), input.key.Model()+"@"+input.key.Authority()).errors.Add(1)
+		s.authorizedStats(input).errors.Add(1)
 		if !ri.headerSent {
 			// The upstream headers were copied before the relay; teep's own
 			// error response carries none of them.

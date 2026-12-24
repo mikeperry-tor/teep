@@ -190,6 +190,9 @@ default. A gateway that adds instructions or tool definitions can therefore
 change a request without blocking the response. An unknown serialization
 can produce the same finding. Enforcing the factor blocks both cases for
 buffered responses. For streams the check happens after delivery.
+The [dashboard](../api_support.md#response-checks) records a verified
+receipt and a failed transformation separately. A receipt for one
+exchange gives no assurance about later requests.
 
 A match binds the gateway's signed statement to one expected body. It
 would detect added tools in that body if the gateway reports its actual

@@ -855,20 +855,23 @@ func TestDashboardTemplate_StatusWording(t *testing.T) {
 	for _, want := range []string{
 		`" verified · "`,
 		`" verified";`,
-		`"All enforced factors passed · requests end-to-end encrypted."`,
-		`" without end-to-end encryption."`,
-		`"No enforced factor failed."`,
-		`"All enforced factors passed · end-to-end encrypted"`,
-		`"No enforced factor failed · encryption available"`,
-		`"No enforced factor failed"`,
+		`"Cached attestations confirm prior end-to-end encryption."`,
+		`" without confirmed end-to-end encryption."`,
+		`"No enforced attestation check failed."`,
+		`"Cached attestation · end-to-end encryption confirmed"`,
+		`"No enforced attestation check failed · encryption available"`,
+		`"No enforced attestation check failed"`,
 		`" failed (allowed)"`,
+		`models[model].exchange_checks`,
+		`esc(c.allowed_failures)`,
+		`esc(c.enforced_failures)`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard template missing %s", want)
 		}
 	}
 	for _, old := range []string{
-		`" sealed`, "Secure enclave", "verified hardware", "standard connections", "non-critical",
+		`"All enforced factors passed`, `" sealed`, "Secure enclave", "verified hardware", "standard connections", "non-critical",
 	} {
 		if strings.Contains(body, old) {
 			t.Errorf("dashboard template still contains %q", old)

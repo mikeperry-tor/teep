@@ -33,13 +33,14 @@ const authorizedSessionID = "4d849e211f7078bd8d27a748a7ac0ddfe164d2ef5c0e29e6e30
 
 // phalaCase is one exchange of TestAuthorizedPhalaCloudACIv2.
 type phalaCase struct {
-	duplicateDigest bool
-	name            string
-	served          string // X-ACI-Keyset-Digest; "" for none
-	refuse          bool   // answer session_not_accepted
-	plain           bool   // the client asks for a non-stream response
-	explore         bool   // exercise the Explore handler with a non-stream request
-	roleOnly        bool   // no encrypted response fields
+	duplicateDigest          bool
+	wantReceipt, wantRewrite exchangeCounts
+	name                     string
+	served                   string // X-ACI-Keyset-Digest; "" for none
+	refuse                   bool   // answer session_not_accepted
+	plain                    bool   // the client asks for a non-stream response
+	explore                  bool   // exercise the Explore handler with a non-stream request
+	roleOnly                 bool   // no encrypted response fields
 	// receipt changes the receipt that the gateway signs; noReceiptID
 	// leaves out X-Receipt-Id, and receiptMissing answers HTTP 404 on
 	// every receipt GET.
@@ -140,22 +141,25 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
 		aciv2test.CheckReceiptLogs(t)
+		pass := exchangeCounts{Passed: 1}
+		allowed := exchangeCounts{AllowedFailures: 1}
+		failure := exchangeCounts{EnforcedFailures: 1}
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
 		for _, tc := range []phalaCase{
-			{name: "verified digest", served: testKeysetA, wantRelayed: true},
+			{name: "verified digest", wantReceipt: pass, wantRewrite: allowed, served: testKeysetA, wantRelayed: true},
 			{name: "verified digest, non-stream", served: testKeysetA, plain: true, wantRelayed: true},
 			{name: "other digest", served: testKeysetB, wantErr: true, ended: true},
 			{name: "duplicate digest", served: testKeysetA, duplicateDigest: true, wantErr: true, ended: true, wantNoReceiptGET: true},
 			{name: "no digest", wantErr: true, ended: true},
 			{name: "sessions refused", served: testKeysetA, refuse: true, wantErr: true, ended: true},
-			{name: "no receipt id", served: testKeysetA, noReceiptID: true, wantErr: true, ended: true},
-			{name: "receipt ID mismatch", served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" }, wantErr: true, wantRelayed: true, ended: true},
+			{name: "no receipt id", wantReceipt: failure, served: testKeysetA, noReceiptID: true, wantErr: true, ended: true},
+			{name: "receipt ID mismatch", wantReceipt: failure, served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" }, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served", served: testKeysetA, receiptMissing: true, wantErr: true, wantRelayed: true, ended: true},
-			{name: "receipt not served, non-stream", served: testKeysetA, plain: true, receiptMissing: true, wantErr: true},
-			{name: "unverified rewrite allowed", served: testKeysetA, plain: true, wantRelayed: true},
-			{name: "unverified rewrite enforced", served: testKeysetA, plain: true, enforceTransformation: true, wantErr: true},
-			{name: "unverified rewrite enforced stream", served: testKeysetA, enforceTransformation: true, wantErr: true, wantRelayed: true, ended: true},
-			{name: "only pin removed", served: testKeysetA, plain: true, enforceTransformation: true, wantRelayed: true, receipt: func(r *aciv2test.Receipt) {
+			{name: "receipt not served, non-stream", wantReceipt: failure, served: testKeysetA, plain: true, receiptMissing: true, wantErr: true},
+			{name: "unverified rewrite allowed", wantReceipt: pass, wantRewrite: allowed, served: testKeysetA, plain: true, wantRelayed: true},
+			{name: "unverified rewrite enforced", wantReceipt: pass, wantRewrite: failure, served: testKeysetA, plain: true, enforceTransformation: true, wantErr: true},
+			{name: "unverified rewrite enforced stream", wantReceipt: pass, wantRewrite: failure, served: testKeysetA, enforceTransformation: true, wantErr: true, wantRelayed: true, ended: true},
+			{name: "only pin removed", wantReceipt: pass, wantRewrite: pass, served: testKeysetA, plain: true, enforceTransformation: true, wantRelayed: true, receipt: func(r *aciv2test.Receipt) {
 				r.Forwarded = []byte(`{"messages":[{"content":"test","role":"user"}],"model":"model","stream":true}`)
 			}},
 			{name: "empty forwarded body", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.Forwarded = []byte{} }, wantErr: true, ended: true},
@@ -242,10 +246,10 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			// one that stalls past the drain bound, or sends more than its
 			// byte bound, ends the generation. The handler returns within
 			// the bound, so its connection slot is free again.
-			{name: "client hangs up after the first chunk", served: testKeysetA, clientCancelOn: "Hel", wantErr: true, wantReceiptGET: true},
+			{name: "client hangs up after the first chunk", wantReceipt: pass, wantRewrite: allowed, served: testKeysetA, clientCancelOn: "Hel", wantErr: true, wantReceiptGET: true},
 			{name: "client leaves, the gateway finishes later", served: testKeysetA, clientCancelOn: "Hel", pauseAfterFirst: true, wantErr: true, wantReceiptGET: true},
 			{name: "client leaves, the gateway stalls past the drain bound", served: testKeysetA, clientCancelOn: "Hel", pauseAfterFirst: true, drainTimeout: 300 * time.Millisecond, maxElapsed: 1500 * time.Millisecond, wantErr: true, ended: true},
-			{name: "client leaves, the gateway exceeds the drain byte bound", served: testKeysetA, clientCancelOn: "Hel", tailAfterFirst: ": x\n\n", laterTail: largeSignedTail, signTail: true, drainBytes: 64 << 10, wantErr: true, ended: true},
+			{name: "client leaves, the gateway exceeds the drain byte bound", wantReceipt: failure, served: testKeysetA, clientCancelOn: "Hel", tailAfterFirst: ": x\n\n", laterTail: largeSignedTail, signTail: true, drainBytes: 64 << 10, wantErr: true, ended: true},
 			{name: "client leaves, a large honest tail within the drain bound", served: testKeysetA, clientCancelOn: "Hel", tailAfterFirst: ": x\n\n", laterTail: largeSignedTail, signTail: true, wantErr: true, wantReceiptGET: true},
 			// After [DONE] upstream reached its end, so the receipt is still
 			// checked, under the server's context, and verifies.
@@ -601,7 +605,12 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.ReceiptPublicKeyHex()}},
 		ACIKeysetNotAfter: authorizedSessionExpires + 3600,
 		TLSAuthority:      route.Authority(), TLSKeyFP: hex.EncodeToString(fingerprint[:]),
-		Factors: []attestation.FactorResult{{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: tc.enforceTransformation}, {Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}},
+		Factors: []attestation.FactorResult{
+			{Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Deferred: true, Enforced: true},
+			{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: tc.enforceTransformation},
+			{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
+			{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true},
+		},
 	}
 	candidate, err := newAuthorization(key, report, gw.PubKeyHex(), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
@@ -615,6 +624,10 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		resp := server.loopbackInfer(t.Context(), "phalacloud:model", body)
 		if resp.Error != "" || resp.Blocked || resp.Report == nil || receiptGETs.Load() == 0 {
 			t.Fatal("expected a successful Explore request with a verified receipt")
+		}
+		checks := server.authorizedStats(&authorizedRequest{key: key}).exchange.snapshot()
+		if _, confirmed := checks[attestation.FactorE2EEUsable]; confirmed == tc.roleOnly {
+			t.Errorf("role-only response = %t, checks = %v", tc.roleOnly, checks)
 		}
 		if resp.E2EE == tc.roleOnly {
 			t.Errorf("role-only response = %t, Explore E2EE = %t", tc.roleOnly, resp.E2EE)
@@ -661,9 +674,22 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 	}
 	checkPhalaResponse(t, tc, rec, receiptGETs.Load())
+	checkPhalaOutcomes(t, tc, server.authorizedStats(input).exchange.snapshot())
 	current, ok := server.authorizations.acquire(key)
 	if gotEnded := !ok || current.generation != value.generation; gotEnded != tc.ended {
 		t.Errorf("generation ended = %v, want %v", gotEnded, tc.ended)
+	}
+}
+
+func checkPhalaOutcomes(t *testing.T, tc *phalaCase, checks map[string]exchangeCounts) {
+	t.Helper()
+	if tc.wantReceipt != (exchangeCounts{}) {
+		if checks[attestation.FactorACIReceiptVerified] != tc.wantReceipt || checks[attestation.FactorACIRequestTransformationVerified] != tc.wantRewrite {
+			t.Errorf("unexpected receipt checks %v", checks)
+		}
+	}
+	if tc.status != 0 && len(checks) != 0 {
+		t.Errorf("unchecked response recorded checks %v", checks)
 	}
 }
 

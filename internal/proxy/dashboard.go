@@ -143,11 +143,12 @@ type dashboardHTTP struct {
 }
 
 type dashModel struct {
-	Requests    int64  `json:"requests"`
-	Errors      int64  `json:"errors"`
-	VerifyMs    string `json:"verify_ms"`
-	TokPerSec   string `json:"tok_per_sec"`
-	LastRequest string `json:"last_request"`
+	ExchangeChecks map[string]exchangeCounts `json:"exchange_checks,omitempty"`
+	Requests       int64                     `json:"requests"`
+	Errors         int64                     `json:"errors"`
+	VerifyMs       string                    `json:"verify_ms"`
+	TokPerSec      string                    `json:"tok_per_sec"`
+	LastRequest    string                    `json:"last_request"`
 }
 
 func hitRateString(hits, misses int64) string {
@@ -256,11 +257,12 @@ func (s *Server) buildDashboardData() dashboardData {
 			agoStr = "—"
 		}
 		models[k] = dashModel{
-			Requests:    reqs,
-			Errors:      errs,
-			VerifyMs:    verifyStr,
-			TokPerSec:   tokStr,
-			LastRequest: agoStr,
+			ExchangeChecks: m.exchange.snapshot(),
+			Requests:       reqs,
+			Errors:         errs,
+			VerifyMs:       verifyStr,
+			TokPerSec:      tokStr,
+			LastRequest:    agoStr,
 		}
 		if prov, _, ok := strings.Cut(k, "/"); ok {
 			r := provStats[prov]

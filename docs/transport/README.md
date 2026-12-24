@@ -214,8 +214,25 @@ which is the same evidence as a complete response. The request keeps
 `status=canceled`. Other providers record it only after a complete response;
 for ACI/1 E2EE v2 that includes the receipt check.
 
-Fresh client nonce binding and all enforced verification factors remain admission
-requirements. TDX uses the pinned upstream `github.com/google/go-tdx-guest` module.
+In `serve`, teep checks the actual response without sending a test chat.
+Standalone `verify` can send a diagnostic request. A cached E2EE success
+does not satisfy a later response check. Teep records each completed
+check in the [dashboard statistics](../api_support.md#response-checks).
+A failed decryption counts even if a later attempt succeeds. A response
+without a required encrypted field cannot confirm E2EE. A cancellation
+alone or an HTTP status refused before decryption supplies no decryption
+result. Teep refuses unauthenticated content even when the operator allows
+`e2ee_usable` to fail.
+
+Teep checks each required ACI receipt, including for pinned TLS without
+E2EE. Only a verified receipt permits a separate check of the forwarded
+request. Teep holds a buffered response until the receipt and all enforced
+checks pass. A stream can deliver content before the final check fails.
+Teep cannot withdraw those bytes. A receipt check after a stream failure
+or during a drain also counts. Teep logs each failed factor with its
+enforcement setting. The counts do not change authorization or retry policy.
+
+Fresh client nonce binding and all enforced admission checks remain mandatory. TDX uses the pinned upstream `github.com/google/go-tdx-guest` module.
 TDX, SEV-SNP, and NVIDIA certificate verification retain their supported admission
 checks, including certificate and online collateral validity. These dates do not
 become cached authorization deadlines. The SEV retrieval path supplies VCEK

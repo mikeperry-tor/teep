@@ -158,6 +158,7 @@ func (n *notCoveredStats) get(name string) int64 {
 
 // modelStats holds per-model counters.
 type modelStats struct {
+	exchange       exchangeStats
 	requests       atomic.Int64
 	errors         atomic.Int64
 	lastVerifyMs   atomic.Int64 // last verification duration in ms
@@ -1939,6 +1940,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			observe(nil, encrypted)
 		}
 		if encrypted {
+			ms.exchange.record(attestation.FactorE2EEUsable, true, false)
 			s.markReportE2EEUsable(providerModelKey{prov.Name, cacheModelFor(ctx, upstreamModel)}, ar.Publication, ar.Report)
 		}
 		s.stats.lastSuccessAt.Store(time.Now().UnixNano())
@@ -2021,6 +2023,9 @@ func (s *Server) relayWithRetry(
 	var lastChuteID string // track for post-loop nonce pool invalidation
 	var result relayResult
 
+	recordFailure := func() {
+		ms.exchangeFailure(ctx, s.log(), prov.Name, upstreamModel, attestation.FactorE2EEUsable, exchangeEnforced(ar.Report, attestation.FactorE2EEUsable))
+	}
 	for relayAttempt := range maxRelayAttempts {
 		// On retry, clear raw so doUpstreamRoundtrip uses the nonce pool
 		// (different instance) instead of the initial attestation.
@@ -2094,6 +2099,7 @@ func (s *Server) relayWithRetry(
 		// but the session is missing, key encapsulation failed. Forwarding
 		// ciphertext as plaintext would leak data.
 		if meta != nil && meta.Session == nil {
+			recordFailure()
 			cleanupAttempt()
 			if relayAttempt < maxRelayAttempts-1 && !ri.headerSent && !errors.Is(err, tlsct.ErrConnectionCapacity) {
 				slog.WarnContext(ctx, "chutes: e2ee session missing, trying new instance",
@@ -2141,6 +2147,9 @@ func (s *Server) relayWithRetry(
 			break // Non-decryption error; don't retry.
 		}
 
+		if ar.E2EEActive {
+			recordFailure()
+		}
 		if chutesE2EE && ur.Meta != nil {
 			// Mark the specific Chutes instance as failed so the nonce pool
 			// deprioritises it on subsequent requests.
