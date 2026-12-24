@@ -17,7 +17,10 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 	env := loadFixture(t, "venice_dstack")
 
 	// Fetch attestation through replay.
-	attester := venice.NewAttester("https://api.venice.ai", "", true)
+	attester, err := venice.NewAttester("https://api.venice.ai", "", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	attester.SetClient(env.client)
 	raw, err := attester.FetchAttestation(ctx, env.manifest.Model, env.nonce)
 	if err != nil {
@@ -96,11 +99,11 @@ func TestIntegration_Venice_Fixture(t *testing.T) {
 	// Build report with provider defaults.
 	modelPolicy, _ := defaults.MeasurementDefaults("venice")
 	report := attestation.BuildReport(&attestation.ReportInput{
-		Provider:          "venice",
-		Model:             env.manifest.Model,
-		Raw:               raw,
-		Nonce:             env.nonce,
-		TDX:               tdxResult,
+		Provider: "venice",
+		Model:    env.manifest.Model,
+		Raw:      raw,
+		Nonce:    env.nonce,
+		TDX:      tdxResult, ComposeManager: verifyComposeManager(t, &env, raw, tdxResult),
 		Nvidia:            nvidiaResult,
 		NvidiaNRAS:        nrasResult,
 		PoC:               pocResult,
@@ -148,4 +151,13 @@ func assertVeniceReport(t *testing.T, report *attestation.VerificationReport) {
 		t.Errorf("expected at least 10 passing factors, got %d", report.Passed)
 	}
 	assertMissingLauncher(t, report)
+}
+
+func assertMissingActions(t *testing.T, report *attestation.VerificationReport) {
+	t.Helper()
+	assertMustPass(t, report, []string{attestation.FactorCMQuote, attestation.FactorCMTCB})
+	blocked := report.BlockedFactors()
+	if len(blocked) != 1 || blocked[0].Name != attestation.FactorCMActions || blocked[0].Status != attestation.Fail {
+		t.Errorf("expected only missing action sources to block")
+	}
 }

@@ -23,6 +23,9 @@ func withProvider(t *testing.T, opts *Options) *Options {
 	if cp.BaseURL == "" {
 		cp.BaseURL = "https://127.0.0.1:1"
 	}
+	if cp.Name == "venice" {
+		cp.Routes = admissionRoutes()
+	}
 	opts.Provider = &cp
 	p, err := opts.newProvider()
 	if err != nil {

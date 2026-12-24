@@ -109,12 +109,13 @@ func ProviderDefaultAllowFail() map[string][]string {
 // Either APIKey or APIKeyEnv must be set; APIKeyEnv takes precedence if both
 // are present. The resolved key is exposed via the Provider struct, not here.
 type ProviderConfig struct {
-	APIKey    string       `toml:"api_key,omitempty"`
-	APIKeyEnv string       `toml:"api_key_env,omitempty"`
-	BaseURL   string       `toml:"base_url,omitempty"`
-	E2EE      *bool        `toml:"e2ee,omitempty"`
-	AllowFail []string     `toml:"allow_fail"`
-	Policy    PolicyConfig `toml:"policy,omitempty"`
+	Routes    []VeniceRoute `toml:"routes,omitempty"`
+	APIKey    string        `toml:"api_key,omitempty"`
+	APIKeyEnv string        `toml:"api_key_env,omitempty"`
+	BaseURL   string        `toml:"base_url,omitempty"`
+	E2EE      *bool         `toml:"e2ee,omitempty"`
+	AllowFail []string      `toml:"allow_fail"`
+	Policy    PolicyConfig  `toml:"policy,omitempty"`
 }
 
 // PolicyConfig holds the optional [policy] section from the TOML file.
@@ -161,6 +162,7 @@ type tomlFile struct {
 // Provider is a fully resolved provider configuration, ready for use by the
 // proxy and attestation verifier. Attester and Preparer are populated in Phase 4.
 type Provider struct {
+	Routes  []VeniceRoute
 	Name    string
 	BaseURL string
 	APIKey  string
@@ -446,6 +448,17 @@ func (f *tomlFile) applySettings(cfg *Config, meta *toml.MetaData) error {
 			return fmt.Errorf("providers.%s.base_url must not be empty; remove the key to use the default, or set a URL", name)
 		}
 
+		if knownProviderDefaults[name].veniceRoutes {
+			origin := pc.BaseURL
+			if origin == "" {
+				origin = knownProviderDefaults[name].baseURL
+			}
+			if _, err := CompileVeniceRoutes(origin, pc.Routes); err != nil {
+				return fmt.Errorf("providers.%s.routes: %w", name, err)
+			}
+		} else if pc.Routes != nil {
+			return fmt.Errorf("providers.%s.routes: only Venice accepts routes", name)
+		}
 		// Parse per-provider allow_fail list.
 		// Use meta.IsDefined to distinguish "not set" from explicitly empty
 		// (allow_fail = []), which means "enforce all factors".
@@ -748,6 +761,7 @@ func resolveProvider(name string, pc *ProviderConfig) *Provider {
 	}
 
 	return &Provider{
+		Routes:  pc.Routes,
 		Name:    name,
 		BaseURL: baseURL,
 		APIKey:  apiKey,
@@ -758,11 +772,12 @@ func resolveProvider(name string, pc *ProviderConfig) *Provider {
 // Startup and UpdateConfig use the same defaults for new providers.
 // The disabled tinfoil_v3_direct provider has no entry.
 var knownProviderDefaults = map[string]struct {
-	baseURL   string
-	keyEnvVar string
-	e2ee      bool
+	baseURL      string
+	keyEnvVar    string
+	veniceRoutes bool
+	e2ee         bool
 }{
-	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true},
+	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true, veniceRoutes: true},
 	"neardirect": {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
 	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
 	// NanoGPT does not forward E2EE v2 (observed 2026-10-30), and E2EE v2

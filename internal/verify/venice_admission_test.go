@@ -18,6 +18,13 @@ import (
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
+func admissionRoutes() []config.VeniceRoute {
+	return []config.VeniceRoute{
+		{Model: "e2ee-qwen3-8-27b", Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack},
+		{Model: "e2ee-gpt-oss-120b-p", Upstream: "openai/gpt-oss-120b", Protocol: "v1", Format: attestation.FormatACI1},
+	}
+}
+
 func TestVeniceStandaloneAdmission(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
 		t.Helper()
@@ -26,7 +33,7 @@ func TestVeniceStandaloneAdmission(t *testing.T) {
 			if format == "venice_aci" {
 				modes = append(modes, "custody", "expired")
 			} else {
-				modes = append(modes, "missing-key")
+				modes = append(modes, "missing-key", "missing-manager")
 			}
 			for _, mode := range modes {
 				t.Run(format+"/"+mode, func(t *testing.T) { testVeniceAdmission(t, a, format, mode) })
@@ -66,25 +73,13 @@ func testVeniceAdmission(t *testing.T, a *testtls.Authority, format, mode string
 	}))
 	defer server.Close()
 	rewriteProbeEntries(t, entries, server.URL, m.Model, mode)
-	cp := &config.Provider{Name: "venice", BaseURL: server.URL, APIKey: "test", E2EE: mode != "disabled"}
+	cp := &config.Provider{Name: "venice", Routes: admissionRoutes(), BaseURL: server.URL, APIKey: "test", E2EE: mode != "disabled"}
 	var dir string
 	if mode == "missing-key" {
 		cp.APIKey = ""
 		dir = t.TempDir()
 	}
-	cfg := &config.Config{Providers: map[string]*config.Provider{"venice": cp}}
-	if mode == "enforced" || mode == "enforced-error" || mode == "blocked" {
-		f := attestation.FormatDstack
-		if format == "venice_aci" {
-			f = attestation.FormatACI1
-		}
-		cfg.AllowFail = slices.DeleteFunc(config.MergedAllowFail("venice", f, cfg, false), func(name string) bool {
-			return name == attestation.FactorE2EEUsable || mode == "blocked" && name == "response_schema"
-		})
-	}
-	if mode == "custody" {
-		cfg.AllowFail = attestation.WithAllowFail(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), attestation.FactorACIKeyCustody)
-	}
+	cfg := probePolicy(cp, mode, format)
 	now := m.CapturedAt.Add(time.Duration(m.DurationMS) * time.Millisecond)
 	if mode == "expired" {
 		// The ACI fixture expires at this exact second.
@@ -96,8 +91,23 @@ func testVeniceAdmission(t *testing.T, a *testtls.Authority, format, mode string
 		Nonce: nonce, Client: client, MetadataClient: client, VerificationTime: now, CaptureDir: dir,
 		replay: mode == "replay", Offline: mode == "offline",
 	})
+	if mode == "mismatch" || mode == "missing-key" || (format == "venice_dstack" && mode == "binding") {
+		if err == nil || report != nil || posts.Load() != 0 {
+			t.Fatal("invalid route reached probe or report")
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
+	}
+	if format == "venice_dstack" {
+		if mode == "missing-manager" {
+			assertMissingManager(t, report.BlockedFactors())
+		}
+		if posts.Load() != 0 || (mode != "offline" && !report.Blocked()) {
+			t.Fatal("missing source exchanges must prevent the probe")
+		}
+		return
 	}
 	want := int32(0)
 	switch mode {
@@ -144,7 +154,10 @@ func checkProbeResult(t *testing.T, report *attestation.VerificationReport, mode
 func checkLaterAdmission(t *testing.T, report *attestation.VerificationReport, entries []capture.RecordedEntry, origin string, nonce attestation.Nonce, now time.Time) {
 	t.Helper()
 	client := &http.Client{Transport: capture.NewReplayTransport(entries)}
-	a := venice.NewAttester(origin, "test")
+	a, err := venice.NewAttester(origin, "test", admissionRoutes(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.SetClient(client)
 	raw, err := a.FetchAttestation(t.Context(), report.Model, nonce)
 	if err != nil {
@@ -182,6 +195,9 @@ func rewriteProbeEntries(t *testing.T, entries []capture.RecordedEntry, origin, 
 		if strings.HasPrefix(e.URL, "https://api.venice.ai/") {
 			e.URL = origin + strings.TrimPrefix(e.URL, "https://api.venice.ai")
 			switch mode {
+			case "missing-manager":
+				e.Body = bytes.ReplaceAll(e.Body, []byte(`"compose_manager_attestation"`), []byte(`"removed_manager"`))
+				e.Body = bytes.ReplaceAll(e.Body, []byte("nearaidev/compose-manager-launcher"), []byte("removed/launcher"))
 			case "missing-key":
 				pattern := regexp.MustCompile(`("signing_public_key"\s*:\s*")[a-fA-F0-9]+`)
 				e.Body = pattern.ReplaceAll(e.Body, []byte("${1}"))
@@ -199,6 +215,35 @@ func rewriteProbeEntries(t *testing.T, entries []capture.RecordedEntry, origin, 
 			case "mismatch":
 				e.Body = bytes.ReplaceAll(e.Body, []byte(model), []byte("different-model"))
 			}
+		}
+	}
+}
+
+func probePolicy(cp *config.Provider, mode, format string) *config.Config {
+	cfg := &config.Config{Providers: map[string]*config.Provider{"venice": cp}}
+	if mode == "enforced" || mode == "enforced-error" || mode == "blocked" {
+		f := attestation.FormatDstack
+		if format == "venice_aci" {
+			f = attestation.FormatACI1
+		}
+		cfg.AllowFail = slices.DeleteFunc(config.MergedAllowFail("venice", f, cfg, false), func(name string) bool {
+			return name == attestation.FactorE2EEUsable || mode == "blocked" && name == "response_schema"
+		})
+	}
+	if mode == "missing-manager" {
+		cfg.AllowFail = attestation.WithAllowFail(config.MergedAllowFail("venice", attestation.FormatDstack, cfg, false), attestation.FactorComposeBinding)
+	}
+	if mode == "custody" {
+		cfg.AllowFail = attestation.WithAllowFail(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), attestation.FactorACIKeyCustody)
+	}
+	return cfg
+}
+
+func assertMissingManager(t *testing.T, blocked []attestation.FactorResult) {
+	t.Helper()
+	for _, name := range []string{attestation.FactorCMQuote, attestation.FactorCMTCB, attestation.FactorCMActions} {
+		if !slices.ContainsFunc(blocked, func(f attestation.FactorResult) bool { return f.Name == name && f.Status == attestation.Fail }) {
+			t.Errorf("missing enforced %s failure", name)
 		}
 	}
 }

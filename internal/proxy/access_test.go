@@ -23,7 +23,7 @@ func newAccessTestConfig(apiKey string, allowedHosts []string) *config.Config {
 		AllowedHosts: allowedHosts,
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: localRoutes(),
 				BaseURL: "https://api.venice.ai",
 				APIKey:  "provider-key-for-test",
 				E2EE:    true,

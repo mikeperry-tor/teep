@@ -7,7 +7,6 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider/nearparse"
 )
 
@@ -18,13 +17,7 @@ type auxiliaryEvidence struct {
 	Flat  *string          `json:"ohttp_key_config"`
 }
 
-func checkAuxiliary(body []byte) ([]string, error) {
-	var aux auxiliaryEvidence
-	// The complete dstack parser owns other top-level fields.
-	_, missing, err := jsonstrict.Unmarshal(body, &aux)
-	if err != nil {
-		return nil, err
-	}
+func checkAuxiliary(aux *auxiliaryEvidence, missing []string) ([]string, error) {
 	if aux.OHTTP == nil || slices.Contains(missing, "ohttp_key_config") {
 		return nil, errors.New("venice: missing auxiliary OHTTP fields")
 	}

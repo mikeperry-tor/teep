@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -91,6 +92,11 @@ type CfgLoader func(providerName string) (*config.Config, *config.Provider, erro
 // generated nonce.
 func Run(ctx context.Context, opts *Options) (report *attestation.VerificationReport, retErr error) {
 	local := *opts
+	if opts.Provider != nil {
+		snapshot := *opts.Provider
+		snapshot.Routes = slices.Clone(snapshot.Routes)
+		local.Provider = &snapshot
+	}
 	if opts.CapturedE2EE != nil {
 		value := *opts.CapturedE2EE
 		local.CapturedE2EE = &value
@@ -102,6 +108,11 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 	var err error
 	if local.prov, err = local.newProvider(); err != nil {
 		return nil, err
+	}
+	if local.prov.ValidateModel != nil {
+		if err := local.prov.ValidateModel(local.ModelName); err != nil {
+			return nil, err
+		}
 	}
 	if local.prov.AuthorizationKey == provider.AuthorizationKeyNearModel {
 		local.nearConfig, err = nearCaptureConfig(local.prov, local.Provider)
@@ -356,7 +367,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		NvidiaNRAS:             nrasResult,
 		PoC:                    pocResult,
 		Compose:                composeResult,
-		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, tdxResult, ev.nonce, ev.tdx, ev.composeSources),
+		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, composeResult, &inventory, tdxResult, ev.nonce, ev.tdx, ev.composeSources),
 		ImageRepos:             modelCD.Repos,
 		GatewayImageRepos:      gatewayCD.Repos,
 		Inventory:              inventory,

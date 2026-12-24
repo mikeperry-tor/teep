@@ -1028,7 +1028,7 @@ func (s *Server) verifyAttestation(ctx context.Context, prov *provider.Provider,
 		NvidiaNRAS:             nrasResult,
 		PoC:                    pocResult,
 		Compose:                sc.Compose,
-		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, tdxResult, nonce, s.verifyQuote, s.composeSources),
+		ComposeManager:         attestation.VerifyComposeManager(ctx, raw, sc.Compose, &sc.Inventory, tdxResult, nonce, s.verifyQuote, s.composeSources),
 		Sigstore:               sc.Sigstore,
 		Rekor:                  sc.Rekor,
 		TinfoilSC:              tinfoilSC,
@@ -3316,6 +3316,12 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	provName, model := query.Get("provider"), query.Get("model")
+	if prov := s.providers[provName]; prov != nil && prov.ValidateModel != nil {
+		if err := prov.ValidateModel(model); err != nil {
+			writeRouteError(w, err)
+			return
+		}
+	}
 	var selected provider.ResolvedRoute
 	if authorities, specified := query["authority"]; specified {
 		selected, err = provider.NewResolvedRoute("https://"+authorities[0], "")

@@ -60,7 +60,7 @@ optional lookups and reports the missing host digests as a failure of
 - **Exposure:** Prompts routed through the shared gateway to an unattested inference host while passing the gateway verification policy (a third party cannot perform this downgrade because passing the gateway policy requires the real gateway's quote over the client nonce).
 - **Attacker:** A provider (Venice or NanoGPT) that serves both direct host-attested dstack models and gateway-attested ACI/1 models.
 - **Attack:** Answer an attestation request for a previously host-attested model with a genuine ACI/1 gateway report instead.
-- **Current controls:** Verifiers can pin the expected attestation format per model locally.
+- **Current controls:** Teep checks the [configured Venice route](../providers/venice/venice_support.md#discovery-and-verification) before selecting a verifier. This local policy binds each model ID to one format and upstream name. It cannot authenticate the model weights.
 - **Control gap:** Attestation responses do not bind a model to direct host attestation versus gateway-only attestation, so verifiers without per-model format pinning accept a silent downgrade.
 
 #### Streamed Response Precedes Its Receipt

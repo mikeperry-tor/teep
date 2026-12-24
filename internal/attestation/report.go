@@ -4579,12 +4579,11 @@ func evalGatewaySEVReportDataBinding(in *ReportInput) []FactorResult {
 }
 
 // composeManagerPending returns the failure of the compose-manager evidence
-// before its own checks: not applicable to a format other than NEAR, Fail
-// when it was not verified, did not parse or its quote did not parse.
+// before its own checks. A required manager must have a verified quote.
 func composeManagerPending(in *ReportInput, name string) []FactorResult {
 	switch r := in.ComposeManager; {
-	case in.Raw == nil || in.Raw.BackendFormat != FormatNear:
-		return factor(TierSupplyChain, name, NotApplicable, "compose-manager attestation is NEAR-specific")
+	case !requiresManager(in.Raw, in.Compose, &in.Inventory):
+		return factor(TierSupplyChain, name, NotApplicable, "no compose manager required")
 	case r == nil:
 		return factor(TierSupplyChain, name, Fail, "compose_manager_attestation was not verified")
 	case r.Err != nil:

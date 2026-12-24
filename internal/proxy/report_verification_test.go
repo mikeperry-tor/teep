@@ -72,7 +72,7 @@ func bindTestEvidence(s *Server, prov *provider.Provider) {
 // the report cache, with the default factor enforcement and the test attester.
 func newReportTestServer(t *testing.T, attester provider.Attester) (*Server, *provider.Provider) {
 	t.Helper()
-	s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{"venice": {Name: "venice", BaseURL: "https://venice.test", APIKey: "test-key"}}})
+	s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{"venice": {Name: "venice", Routes: localRoutes(), BaseURL: "https://venice.test", APIKey: "test-key"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1016,6 +1016,65 @@ func TestReportLoadErrorNamesCause(t *testing.T) {
 			}
 			if status != wantStatus || rec.Code != wantCode || rec.Header().Get("Retry-After") != wantRetry || body != tc.want {
 				t.Fatalf("status %q, response %d Retry-After %q %q, want %q", status, rec.Code, rec.Header().Get("Retry-After"), body, tc.want)
+			}
+		})
+	}
+}
+
+func localRoutes() []config.VeniceRoute {
+	ids := []string{"model", "test-model", "test", "llama-3", "whisper", "m"}
+	out := make([]config.VeniceRoute, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, config.VeniceRoute{Model: id, Upstream: "test/model", Protocol: "v1", Format: "dstack"})
+	}
+	return out
+}
+
+func TestVeniceRouteRestart(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		t.Run(fmt.Sprintf("warm=%t", warm), func(t *testing.T) {
+			makeServer := func(format attestation.BackendFormat) (*Server, *provider.Provider, *heldReportAttester) {
+				t.Helper()
+				cfg := &config.Provider{Name: "venice", BaseURL: "https://venice.test", Routes: []config.VeniceRoute{{Model: "model", Upstream: "test/upstream", Protocol: "v1", Format: format}}}
+				s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{"venice": cfg}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(s.Close)
+				p := s.providers["venice"]
+				a := newHeldReportAttester(nil)
+				p.Attester = a
+				cfg.Routes[0].Model = "unknown"
+				if p.ValidateModel("model") != nil || p.ValidateModel("unknown") == nil {
+					t.Fatal("route policy changed after construction")
+				}
+				return s, p, a
+			}
+			first, p, a := makeServer(attestation.FormatDstack)
+			done := make(chan reportAttempt, 1)
+			startReportAttempt(t.Context(), first, p, "model", done)
+			waitForCondition(t, "first verification", func() bool { return a.calls.Load() == 1 })
+			if warm {
+				close(a.release)
+				<-done
+			}
+			second, q, b := makeServer(attestation.FormatACI1)
+			close(b.release)
+			next := make(chan reportAttempt, 1)
+			startReportAttempt(t.Context(), second, q, "model", next)
+			if got := <-next; got.status != "blocked" || b.calls.Load() != 1 {
+				t.Fatal("restart reused prior verification")
+			}
+			before, ok := second.cache.Get(q.Name, "model")
+			if !ok {
+				t.Fatal("missing independent report")
+			}
+			if !warm {
+				close(a.release)
+				<-done
+			}
+			if after, ok := second.cache.Get(q.Name, "model"); !ok || after != before {
+				t.Fatal("late completion changed another server")
 			}
 		})
 	}

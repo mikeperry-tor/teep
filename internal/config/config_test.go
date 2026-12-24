@@ -1696,7 +1696,7 @@ base_url = "https://example.com"
 gateway_compose_hash_allow = ["` + hash + `"]
 
 [providers.venice]
-base_url = "https://example.com"
+base_url = "https://api.venice.ai"
 `
 	path := writeConfigFile(t, toml, 0o600)
 	setenv(t, "TEEP_CONFIG", path)

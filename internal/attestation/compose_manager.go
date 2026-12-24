@@ -82,18 +82,35 @@ type ComposeManagerResult struct {
 	SourceErr   error
 }
 
-// VerifyComposeManager verifies the compose_manager_attestation of a NEAR
+func requiresManager(raw *RawAttestation, binding *ComposeBindingResult, inventory *ComposeInventory) bool {
+	if raw == nil {
+		return false
+	}
+	if raw.BackendFormat == FormatNear || raw.RequireComposeManager || len(raw.ComposeManagerAttestation) > 0 {
+		return true
+	}
+	if binding == nil || !binding.Checked || binding.Err != nil || inventory == nil {
+		return false
+	}
+	for _, img := range inventory.Images {
+		if !img.Gateway && img.Repository == "nearaidev/compose-manager-launcher" {
+			return true
+		}
+	}
+	return false
+}
+
+// VerifyComposeManager verifies the compose_manager_attestation of a
 // model entry: the quote with verify, the measurements of instance (the
 // verified quote of the entry), and REPORTDATA = sha256(canonical actions)
 // || nonce. Only when composeManagerQuoteErr finds no failure does it check
 // what the log runs against the rule of sources, so an unverified log
-// causes no request to GitHub. It returns nil for every other backend
-// format. sources is required: a nil sources panics.
-func VerifyComposeManager(ctx context.Context, raw *RawAttestation, instance *TDXVerifyResult, nonce Nonce, verify TDXVerifier, sources *ComposeSources) *ComposeManagerResult {
+// causes no request to GitHub. It returns nil when no manager check applies. sources is required: a nil sources panics.
+func VerifyComposeManager(ctx context.Context, raw *RawAttestation, binding *ComposeBindingResult, inventory *ComposeInventory, instance *TDXVerifyResult, nonce Nonce, verify TDXVerifier, sources *ComposeSources) *ComposeManagerResult {
 	if sources == nil {
 		panic("attestation.VerifyComposeManager: nil ComposeSources")
 	}
-	if raw.BackendFormat != FormatNear {
+	if !requiresManager(raw, binding, inventory) {
 		return nil
 	}
 	log, err := parseComposeManager(raw.ComposeManagerAttestation)

@@ -19,10 +19,40 @@ send no chat, even if a replay has no recorded result.
 
 [Model discovery](../../../internal/provider/venice/models.go) lists entries
 from `/api/v1/models` that advertise TEE attestation or E2EE. A listing does
-not authenticate the model or its upstream alias. Teep requests
-`/api/v1/tee/attestation` with the model and a fresh client nonce.
-The returned evidence determines which checks apply. A relay that selects
-a different valid format can change which machine the client verifies.
+not authenticate the model or its upstream alias. For `api.venice.ai`,
+teep defaults to the [ten exact model IDs and upstream names](../../../internal/config/venice_routes.go)
+from the [24 December 2026 catalog and route comparison](../../plans/venice_2026-12-24/README.md#route-comparison).
+Teep accepts only the configured evidence format for each ID. Both formats
+use `v1`. The unlisted Qwen 3.5 alias is outside the defaults.
+
+To replace the entire list, add one table for each exact route. For example,
+this configuration permits only the Qwen 2.5 route.
+
+```toml
+[providers.venice]
+api_key_env = "VENICE_API_KEY"
+
+[[providers.venice.routes]]
+model = "e2ee-qwen-2-5-7b-p"
+upstream_model = "qwen/qwen-2.5-7b-instruct"
+protocol = "v1"
+format = "aci/1"
+```
+
+Use `format = "dstack"` for a host quote or `format = "aci/1"` for a
+gateway quote. Other HTTPS authorities require an explicit list. Review
+the upstream name and evidence before adding or migrating a model.
+Restart teep to replace the policy and discard cached authorizations.
+An empty list, repeated model ID or unsupported protocol prevents startup.
+An alias needs its own route even if it shares an upstream name.
+Chat, Explore and report requests for an unlisted model return HTTP 400
+with `unknown_model` before teep contacts Venice.
+
+Both `serve` and `verify` require an exact match, including case, with
+E2EE on or off. Teep requests `/api/v1/tee/attestation` with the model
+and a fresh client nonce. It requires an ECDSA secp256k1 key. The quote
+does not prove that the upstream ran the requested model. The local
+mapping prevents the response from selecting a different verifier.
 
 | Evidence | What the quote covers | What remains unverified |
 | --- | --- | --- |
@@ -41,6 +71,23 @@ can replace the client response key. Successful decryption cannot establish
 who sent a response. Neither path proves [GPU location](../../attestation_gaps/gpu_cpu_binding.md)
 or the [loaded weights](../../attestation_gaps/model_weights.md).
 
+## Dstack evidence
+
+The dstack route requires a compose manager even when the response omits
+the launcher and manager evidence. Teep checks the manager quote, TCB,
+nonce, measurements and signed action history. A missing source file or
+a local build fails `compose_manager_actions`. The default policy enforces
+this factor. The [December Qwen deployments](../../plans/venice_2026-12-24/README.md)
+use a compose file with two local builds. The retained actions cannot
+establish which [weights](../../attestation_gaps/model_weights.md) ran
+or whether an operator changed the deployment after verification.
+
+Teep verifies the auxiliary Ed25519 signature over the decoded OHTTP
+configuration. The flat copy must be present and either null or equal to
+the signed configuration. The response supplies its own verification key.
+This check establishes consistency only. Teep has no OHTTP endpoint and
+never uses this auxiliary key for chat.
+
 ## Policy and tests
 
 [Measurement policy](../../measurement_allowlists.md) and
@@ -56,7 +103,7 @@ The [December samples](../../plans/venice_2026-12-24/README.md) include two
 full reports. The [dstack assessment](../../attestation_gaps/dstack_integrity.md#teep-status)
 and [gateway assessment](../../attestation_gaps/aci_gateway.md#teep-status)
 list their allowed failures. The [concurrent replay test](../../../internal/integration/venice_concurrent_formats_test.go)
-checks binding selection across models with the default encryption setting
+checks binding selection and refusal when action sources are absent across models with the default encryption setting
 and with an explicit proxy opt-out. Both modes use a private configuration
 without API credentials. Replay restores recorded probe
 results and cannot establish live forwarding.

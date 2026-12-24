@@ -270,13 +270,10 @@ func modelPubKeyHex() string {
 	return hex.EncodeToString(modelKey.PubKey().SerializeUncompressed())
 }
 
-// attestationJSON builds a Venice-style attestation JSON payload. The
-// intel_quote and nvidia_payload are left empty so TDX/NVIDIA factors all
-// fail/skip, but nonce_match passes when echoNonce is true.
-// When reportdataOK is true it injects a fake intel_quote field that causes
-// the proxy to treat tee_reportdata_binding as having been checked (but since
-// the quote is not a real TDX quote, VerifyTDXQuote will set ParseErr, which
-// causes tee_reportdata_binding to Fail). Use withPassingTDX for the E2EE path.
+// Copy the public auxiliary signature from the dstack fixture. These
+// tests exercise relay behavior with an invalid quote and no GPU evidence.
+const testAuxiliaryFields = `"ohttp_attestation":{"signing_algo":"ed25519","signing_key":"89154a43a47684742c3d1753252bb6f49f61da9d8c84fc9b1def2df130cb2d93","key_config":"01002090058c10392d01f8ab34b923a16eb8f6b00a85fa54056d838770a1b8bdee2c4c00080001000100010003","signature":"3c3a6716e7897bed65539c6b2750c07a3d84cc6f61aa1e4d9982b4c35e3c831b19aa7a70e5107a2793b0902a6a50d8736935eb86b074272195c0e0f96ff6780e"},"ohttp_key_config":null,`
+
 func attestationJSON(nonce attestation.Nonce, echoNonce bool) string {
 	nonceField := ""
 	if echoNonce {
@@ -287,17 +284,20 @@ func attestationJSON(nonce attestation.Nonce, echoNonce bool) string {
 		"nonce": %q,
 		"model": "test-model",
 		"tee_provider": "TDX+NVIDIA",
-		"signing_key": %q,
+		"signing_public_key": %q,
+ "upstream_model":"test/model","signing_algo":"ecdsa",
+ "info":{"vm_config":"test","app_name":"test","compose_hash":"","os_image_hash":"","device_id":"test","tcb_info":{"app_compose":""}},
+ `+testAuxiliaryFields+`
 		"signing_address": "0xtest",
-		"intel_quote": "",
-		"nvidia_payload": ""
+		"intel_quote": "AA==",
+		"gpu_evidence_omitted":true,"nvidia_payload": ""
 	}`, nonceField, modelPubKeyHex())
 }
 
 // makeAttestationServer starts an httptest server for the attestation and
 // models endpoints. When echoNonce is true the server echoes back the nonce
 // query param.
-func makeAttestationServer(t *testing.T, echoNonce bool) *httptest.Server {
+func makeAttestationServer(t *testing.T, authority *testtls.Authority, echoNonce bool) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/tee/attestation", func(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +314,7 @@ func makeAttestationServer(t *testing.T, echoNonce bool) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(veniceModelsJSON))
 	})
-	return httptest.NewServer(mux)
+	return authority.NewTLSServer(t, mux)
 }
 
 // veniceModelsJSON is a minimal Venice /api/v1/models response for tests.
@@ -328,12 +328,21 @@ const veniceModelsJSON = `{
 
 // buildConfig returns a *config.Config configured for the given attestation server
 // URL, with a single "venice" provider.
+func syntheticVeniceRoutes() []config.VeniceRoute {
+	ids := []string{"test-model", "e2ee-test-model", "tee-test-model", "model", "whisper"}
+	routes := make([]config.VeniceRoute, 0, len(ids))
+	for _, model := range ids {
+		routes = append(routes, config.VeniceRoute{Model: model, Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack})
+	}
+	return routes
+}
+
 func buildConfig(attestBaseURL string, _ bool) *config.Config {
 	return &config.Config{
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: attestBaseURL,
 				APIKey:  "test-key",
 				E2EE:    false,
@@ -385,7 +394,7 @@ func nonStreamResponse(content string) string {
 		"id": "chatcmpl-test",
 		"object": "chat.completion",
 		"created": 1234567890,
-		"model": "upstream-model",
+		"model": "test-model",
 		"choices": [{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],
 		"usage": {"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}
 	}`, content)
@@ -471,8 +480,11 @@ func extractMessageContent(t *testing.T, body []byte) string {
 // Route and basic tests
 // --------------------------------------------------------------------------
 
-func TestUnknownRoute404(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestUnknownRoute404(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestUnknownRoute404) }
+
+func runTestUnknownRoute404(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -490,7 +502,12 @@ func TestUnknownRoute404(t *testing.T) {
 }
 
 func TestMissingModelField400(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+	testtls.RunWithFallbackRoot(t, runTestMissingModelField400)
+}
+
+func runTestMissingModelField400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -508,8 +525,11 @@ func TestMissingModelField400(t *testing.T) {
 	}
 }
 
-func TestInvalidJSONBody400(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestInvalidJSONBody400(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestInvalidJSONBody400) }
+
+func runTestInvalidJSONBody400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -648,8 +668,13 @@ func TestEmbeddings_AttestedTLSOK(t *testing.T) {
 }
 
 func TestEmbeddings_ProviderDoesNotSupport400(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestEmbeddingsProviderDoesNotSupport400)
+}
+
+func runTestEmbeddingsProviderDoesNotSupport400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Venice has no EmbeddingsPath set.
-	attestSrv := makeAttestationServer(t, false)
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -762,8 +787,13 @@ func TestImages_AttestedTLSE2EESessionRelayed(t *testing.T) {
 }
 
 func TestImages_ProviderDoesNotSupport400(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestImagesProviderDoesNotSupport400)
+}
+
+func runTestImagesProviderDoesNotSupport400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Venice has no ImagesPath set.
-	attestSrv := makeAttestationServer(t, false)
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -929,8 +959,13 @@ func TestAudio_AttestedTLSOK_FileBeforeModel(t *testing.T) {
 }
 
 func TestAudio_ProviderDoesNotSupport400(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestAudioProviderDoesNotSupport400)
+}
+
+func runTestAudioProviderDoesNotSupport400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Venice has no AudioPath set.
-	attestSrv := makeAttestationServer(t, false)
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1090,8 +1125,13 @@ func TestRerank_AttestedTLSOK(t *testing.T) {
 }
 
 func TestRerank_ProviderDoesNotSupport400(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestRerankProviderDoesNotSupport400)
+}
+
+func runTestRerankProviderDoesNotSupport400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Venice has no RerankPath set.
-	attestSrv := makeAttestationServer(t, false)
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1181,8 +1221,13 @@ func TestScore_AttestedTLSOK(t *testing.T) {
 }
 
 func TestScore_ProviderDoesNotSupport400(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestScoreProviderDoesNotSupport400)
+}
+
+func runTestScoreProviderDoesNotSupport400(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Venice has no ScorePath set.
-	attestSrv := makeAttestationServer(t, false)
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1239,8 +1284,11 @@ func TestEmbeddings_NegativeCache503(t *testing.T) {
 // /v1/models endpoint
 // --------------------------------------------------------------------------
 
-func TestHandleModels(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestHandleModels(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestHandleModels) }
+
+func runTestHandleModels(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1679,8 +1727,11 @@ func TestHandleModels_Singleflight(t *testing.T) {
 // /v1 help endpoint
 // --------------------------------------------------------------------------
 
-func TestHandleV1Help(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestHandleV1Help(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestHandleV1Help) }
+
+func runTestHandleV1Help(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1710,7 +1761,12 @@ func TestHandleV1Help(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestHandleReport_MissingParams(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+	testtls.RunWithFallbackRoot(t, runTestHandleReportMissingParams)
+}
+
+func runTestHandleReportMissingParams(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1728,7 +1784,12 @@ func TestHandleReport_MissingParams(t *testing.T) {
 }
 
 func TestHandleReport_NotFound(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+	testtls.RunWithFallbackRoot(t, runTestHandleReportNotFound)
+}
+
+func runTestHandleReportNotFound(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -1746,17 +1807,22 @@ func TestHandleReport_NotFound(t *testing.T) {
 }
 
 func TestHandleReport_ReturnsCachedReport(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestHandleReportReturnsCachedReport)
+}
+
+func runTestHandleReportReturnsCachedReport(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Set up upstream that returns a valid plaintext response.
 	// After the first chat request the report is cached.
 	var upstreamCalled bool
-	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstreamSrv := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalled = true
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(nonStreamResponse("hi")))
 	}))
 	defer upstreamSrv.Close()
 
-	attestSrv := makeAttestationServer(t, true)
+	attestSrv := makeAttestationServer(t, authority, true)
 	defer attestSrv.Close()
 
 	// Config points attestation at attestSrv, but chat completions at upstreamSrv.
@@ -1770,7 +1836,7 @@ func TestHandleReport_ReturnsCachedReport(t *testing.T) {
 	// But we need the attestation call to also go to a server that handles it.
 	// Use a combined server for simplicity.
 
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -1794,7 +1860,7 @@ func TestHandleReport_ReturnsCachedReport(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -1845,9 +1911,12 @@ func TestHandleReport_ReturnsCachedReport(t *testing.T) {
 // Negative cache tests
 // --------------------------------------------------------------------------
 
-func TestNegativeCache503(t *testing.T) {
+func TestNegativeCache503(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestNegativeCache503) }
+
+func runTestNegativeCache503(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Attestation server returns 500 to trigger negative cache.
-	attestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	attestSrv := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"server error"}`))
@@ -1886,21 +1955,29 @@ func TestNegativeCache503(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestBlockedAttestation502(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestBlockedAttestation502)
+}
+
+func runTestBlockedAttestation502(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Combined server handles both attestation and chat.
 	// nonce_match is enforced; the attestation server does NOT echo the nonce,
 	// so nonce_match will Fail. Since nonce_match is not in AllowFail, report.Blocked() = true.
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			// Return a mismatched nonce → nonce_match Fail.
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{
 				"verified": false,
 				"nonce": "0000000000000000000000000000000000000000000000000000000000000000",
-				"model": "upstream-model",
+				"model": "test-model",
 				"tee_provider": "TDX",
-				"signing_key": %q,
-				"intel_quote": "",
-				"nvidia_payload": ""
+				"signing_public_key": %q,
+ "upstream_model":"test/model","signing_algo":"ecdsa",
+ "info":{"vm_config":"test","app_name":"test","compose_hash":"","os_image_hash":"","device_id":"test","tcb_info":{"app_compose":""}},
+ `+testAuxiliaryFields+`
+				"intel_quote": "AA==",
+				"gpu_evidence_omitted":true,"nvidia_payload": ""
 			}`, modelPubKeyHex())
 			return
 		}
@@ -1912,7 +1989,7 @@ func TestBlockedAttestation502(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -1934,13 +2011,8 @@ func TestBlockedAttestation502(t *testing.T) {
 		t.Errorf("status = %d, want 502", resp.StatusCode)
 	}
 
-	body, _ := io.ReadAll(resp.Body)
-	var report attestation.VerificationReport
-	if err := json.Unmarshal(body, &report); err != nil {
-		t.Fatalf("decode report from 502 body: %v", err)
-	}
-	if !report.Blocked() {
-		t.Error("report.Blocked() = false, want true")
+	if strings.Contains(resp.Header.Get("Content-Type"), "application/json") {
+		t.Error("nonce mismatch produced a report")
 	}
 }
 
@@ -1948,10 +2020,13 @@ func TestBlockedAttestation502(t *testing.T) {
 // Plaintext non-streaming (E2EE false or tee_reportdata_binding fails)
 // --------------------------------------------------------------------------
 
-func TestPlaintextNonStream(t *testing.T) {
+func TestPlaintextNonStream(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestPlaintextNonStream) }
+
+func runTestPlaintextNonStream(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	const wantContent = "Hello, world!"
 
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -1974,7 +2049,7 @@ func TestPlaintextNonStream(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false, // plaintext
@@ -2004,10 +2079,13 @@ func TestPlaintextNonStream(t *testing.T) {
 	}
 }
 
-func TestPlaintextStreaming(t *testing.T) {
+func TestPlaintextStreaming(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestPlaintextStreaming) }
+
+func runTestPlaintextStreaming(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	const wantContent = "streaming text"
 
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2031,7 +2109,7 @@ func TestPlaintextStreaming(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -2113,7 +2191,12 @@ func TestPlaintextStreaming(t *testing.T) {
 // TestE2EERefusesPlaintextFallback verifies the proxy refuses to send a
 // plaintext request when E2EE is configured but tee_reportdata_binding fails.
 func TestE2EERefusesPlaintextFallback(t *testing.T) {
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestE2EERefusesPlaintextFallback)
+}
+
+func runTestE2EERefusesPlaintextFallback(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2136,7 +2219,7 @@ func TestE2EERefusesPlaintextFallback(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    true, // E2EE requested but reportdata binding will fail
@@ -2166,7 +2249,12 @@ func TestE2EERefusesPlaintextFallback(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestUpstreamNon200Forwarded(t *testing.T) {
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestUpstreamNon200Forwarded)
+}
+
+func runTestUpstreamNon200Forwarded(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2189,7 +2277,7 @@ func TestUpstreamNon200Forwarded(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -2220,9 +2308,12 @@ func TestUpstreamNon200Forwarded(t *testing.T) {
 // SSE parsing edge cases
 // --------------------------------------------------------------------------
 
-func TestSSEMultipleChunks(t *testing.T) {
+func TestSSEMultipleChunks(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestSSEMultipleChunks) }
+
+func runTestSSEMultipleChunks(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Verify the proxy correctly relays multiple SSE chunks.
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2254,7 +2345,7 @@ func TestSSEMultipleChunks(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -2294,8 +2385,13 @@ func TestSSEMultipleChunks(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestAttestationCacheHit(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestAttestationCacheHit)
+}
+
+func runTestAttestationCacheHit(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	attestCalls := 0
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			attestCalls++
 			nonceHex := r.URL.Query().Get("nonce")
@@ -2319,7 +2415,7 @@ func TestAttestationCacheHit(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -2356,7 +2452,12 @@ func TestAttestationCacheHit(t *testing.T) {
 // TestE2EEStreamingRefusesPlaintext verifies the proxy refuses to fall back to
 // plaintext streaming when E2EE is configured but binding fails.
 func TestE2EEStreamingRefusesPlaintext(t *testing.T) {
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestE2EEStreamingRefusesPlaintext)
+}
+
+func runTestE2EEStreamingRefusesPlaintext(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2379,7 +2480,7 @@ func TestE2EEStreamingRefusesPlaintext(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    true, // E2EE requested; will refuse due to no real TDX
@@ -2411,6 +2512,11 @@ func TestE2EEStreamingRefusesPlaintext(t *testing.T) {
 // content (as if the upstream sent ciphertext without E2EE being active in the
 // proxy). This confirms the relay correctly passes content through unchanged.
 func TestPlaintextPassthrough_PreservesCiphertext(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestPlaintextPassthroughPreservesCiphertext)
+}
+
+func runTestPlaintextPassthroughPreservesCiphertext(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Generate a test session whose public key we use to encrypt a test payload.
 	session, err := e2ee.NewVeniceSession()
 	if err != nil {
@@ -2423,7 +2529,7 @@ func TestPlaintextPassthrough_PreservesCiphertext(t *testing.T) {
 	}
 
 	// The proxy in plaintext mode should pass ciphertext through unchanged.
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2446,7 +2552,7 @@ func TestPlaintextPassthrough_PreservesCiphertext(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false, // plaintext mode
@@ -2678,10 +2784,15 @@ func TestReassembleNonStream_WithReasoning(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestUpstreamBodyDrained(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestUpstreamBodyDrained)
+}
+
+func runTestUpstreamBodyDrained(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Verify the proxy drains the upstream body even on error responses.
 	// If the body is not drained, the connection is not reused and can deadlock.
 	drainCh := make(chan struct{})
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2705,7 +2816,7 @@ func TestUpstreamBodyDrained(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -2739,11 +2850,14 @@ func TestUpstreamBodyDrained(t *testing.T) {
 // SSE scan large chunks
 // --------------------------------------------------------------------------
 
-func TestSSELargeChunk(t *testing.T) {
+func TestSSELargeChunk(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestSSELargeChunk) }
+
+func runTestSSELargeChunk(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	// Verify the 1 MiB scanner buffer handles large SSE chunks.
 	largeContent := strings.Repeat("x", 512*1024) // 512 KiB
 
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2766,7 +2880,7 @@ func TestSSELargeChunk(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -2810,8 +2924,13 @@ func TestSSELargeChunk(t *testing.T) {
 // mode, buildUpstreamBody returns session=nil, so prepareUpstreamHeaders falls
 // through to the manual header-set path which uses prov.APIKey directly.
 func TestAuthorizationHeaderSetViaVenicePreparer(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, runTestAuthorizationHeaderSetViaVenicePreparer)
+}
+
+func runTestAuthorizationHeaderSetViaVenicePreparer(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	var gotAuth string
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -2835,7 +2954,7 @@ func TestAuthorizationHeaderSetViaVenicePreparer(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "secret-key",
 				E2EE:    false, // plaintext path
@@ -3408,8 +3527,11 @@ func TestRelayReassembledNonStream_MalformedSSE(t *testing.T) {
 // handleIndex tests
 // --------------------------------------------------------------------------
 
-func TestHandleIndex_Fresh(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestHandleIndex_Fresh(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestHandleIndexFresh) }
+
+func runTestHandleIndexFresh(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -3445,8 +3567,11 @@ func TestHandleIndex_Fresh(t *testing.T) {
 	}
 }
 
-func TestHandleEvents(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestHandleEvents(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestHandleEvents) }
+
+func runTestHandleEvents(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -3500,7 +3625,12 @@ func TestHandleEvents(t *testing.T) {
 }
 
 func TestHandleEvents_MaxConns(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+	testtls.RunWithFallbackRoot(t, runTestHandleEventsMaxConns)
+}
+
+func runTestHandleEventsMaxConns(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -3550,7 +3680,12 @@ func keys(m map[string]any) []string {
 }
 
 func TestHandleIndex_AfterRequest(t *testing.T) {
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestHandleIndexAfterRequest)
+}
+
+func runTestHandleIndexAfterRequest(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			var n attestation.Nonce
@@ -3573,7 +3708,7 @@ func TestHandleIndex_AfterRequest(t *testing.T) {
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: combined.URL,
 				APIKey:  "key",
 				E2EE:    false,
@@ -3703,7 +3838,7 @@ func newNoncePoolTestServer(t *testing.T, upstreamURL string) (srv *proxy.Server
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: upstreamURL,
 				APIKey:  "test-key",
 				E2EE:    true,
@@ -3725,11 +3860,14 @@ func newNoncePoolTestServer(t *testing.T, upstreamURL string) (srv *proxy.Server
 // TestNoncePoolAccept verifies that when the signing key cache has a key
 // matching the nonce pool's E2EPubKey, the pool material is used without
 // full verification.
-func TestNoncePoolAccept(t *testing.T) {
+func TestNoncePoolAccept(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestNoncePoolAccept) }
+
+func runTestNoncePoolAccept(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
 	const signingKey = "matching-signing-key"
 	const wantContent = "nonce pool accepted"
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(nonStreamResponse(wantContent)))
 	}))
@@ -3782,7 +3920,12 @@ func TestNoncePoolAccept(t *testing.T) {
 // cache is empty, the nonce pool is skipped entirely (no nonce consumed) and
 // the proxy starts full verification.
 func TestNoncePoolReject_ColdSigningKeyCache(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestNoncePoolRejectColdSigningKeyCache)
+}
+
+func runTestNoncePoolRejectColdSigningKeyCache(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(nonStreamResponse("ok")))
 	}))
@@ -3835,7 +3978,12 @@ func TestNoncePoolReject_ColdSigningKeyCache(t *testing.T) {
 // E2EPubKey differs from the cached signing key, the pool is invalidated
 // and the proxy starts full verification.
 func TestNoncePoolMismatch_Invalidate(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestNoncePoolMismatchInvalidate)
+}
+
+func runTestNoncePoolMismatchInvalidate(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	upstream := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(nonStreamResponse("ok")))
 	}))
@@ -4153,7 +4301,12 @@ func TestChutesRetry_AllAttemptsFail(t *testing.T) {
 // the attestation response contains a non-empty (but invalid) intel_quote.
 // All factors are in AllowFail so the request still succeeds.
 func TestFetchAndVerify_FakeTDXQuote(t *testing.T) {
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestFetchAndVerifyFakeTDXQuote)
+}
+
+func runTestFetchAndVerifyFakeTDXQuote(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			w.Header().Set("Content-Type", "application/json")
@@ -4164,10 +4317,13 @@ func TestFetchAndVerify_FakeTDXQuote(t *testing.T) {
 				"nonce": %q,
 				"model": "test-model",
 				"tee_provider": "TDX",
-				"signing_key": %q,
+				"signing_public_key": %q,
+ "upstream_model":"test/model","signing_algo":"ecdsa",
+ "info":{"vm_config":"test","app_name":"test","compose_hash":"","os_image_hash":"","device_id":"test","tcb_info":{"app_compose":""}},
+ `+testAuxiliaryFields+`
 				"signing_address": "0xtest",
 				"intel_quote": "ZmFrZXF1b3Rl",
-				"nvidia_payload": ""
+				"gpu_evidence_omitted":true,"nvidia_payload": ""
 			}`, nonceHex, modelPubKeyHex())
 			return
 		}
@@ -4183,7 +4339,7 @@ func TestFetchAndVerify_FakeTDXQuote(t *testing.T) {
 	cfg := &config.Config{
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: combined.URL, APIKey: "key", E2EE: false},
+			"venice": {Name: "venice", Routes: syntheticVeniceRoutes(), BaseURL: combined.URL, APIKey: "key", E2EE: false},
 		},
 		AllowFail: attestation.KnownFactors, // all factors allowed to fail
 	}
@@ -4207,7 +4363,12 @@ func TestFetchAndVerify_FakeTDXQuote(t *testing.T) {
 // when the attestation response contains a non-empty nvidia_payload.
 // All factors are in AllowFail so the request still succeeds.
 func TestFetchAndVerify_FakeNvidiaPayload(t *testing.T) {
-	combined := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testtls.RunWithFallbackRoot(t, runTestFetchAndVerifyFakeNvidiaPayload)
+}
+
+func runTestFetchAndVerifyFakeNvidiaPayload(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
 			w.Header().Set("Content-Type", "application/json")
@@ -4217,10 +4378,13 @@ func TestFetchAndVerify_FakeNvidiaPayload(t *testing.T) {
 				"nonce": %q,
 				"model": "test-model",
 				"tee_provider": "TDX+NVIDIA",
-				"signing_key": %q,
+				"signing_public_key": %q,
+ "upstream_model":"test/model","signing_algo":"ecdsa",
+ "info":{"vm_config":"test","app_name":"test","compose_hash":"","os_image_hash":"","device_id":"test","tcb_info":{"app_compose":""}},
+ `+testAuxiliaryFields+`
 				"signing_address": "0xtest",
-				"intel_quote": "",
-				"nvidia_payload": "fakenv.payload.notjwt"
+				"intel_quote": "AA==",
+				"gpu_evidence_omitted":false,"nvidia_payload": "fakenv.payload.notjwt"
 			}`, nonceHex, modelPubKeyHex())
 			return
 		}
@@ -4236,7 +4400,7 @@ func TestFetchAndVerify_FakeNvidiaPayload(t *testing.T) {
 	cfg := &config.Config{
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: combined.URL, APIKey: "key", E2EE: false},
+			"venice": {Name: "venice", Routes: syntheticVeniceRoutes(), BaseURL: combined.URL, APIKey: "key", E2EE: false},
 		},
 		Offline:   true, // avoid NRAS online calls
 		AllowFail: attestation.KnownFactors,
@@ -4311,7 +4475,7 @@ func TestNew_WithProviderAllowFailConfig(t *testing.T) {
 		MaxConns:   10,
 		Providers: map[string]*config.Provider{
 			"venice": {
-				Name:    "venice",
+				Name: "venice", Routes: syntheticVeniceRoutes(),
 				BaseURL: "https://api.venice.ai",
 				APIKey:  "test-key",
 				E2EE:    false,
@@ -4327,8 +4491,11 @@ func TestNew_WithProviderAllowFailConfig(t *testing.T) {
 	}
 }
 
-func TestDashboardIndex(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestDashboardIndex(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestDashboardIndex) }
+
+func runTestDashboardIndex(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -4349,8 +4516,11 @@ func TestDashboardIndex(t *testing.T) {
 	}
 }
 
-func TestDashboardEvents(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestDashboardEvents(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestDashboardEvents) }
+
+func runTestDashboardEvents(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))
@@ -4435,8 +4605,11 @@ func TestNew_ProviderKeyNameMismatch(t *testing.T) {
 	}
 }
 
-func TestMetrics(t *testing.T) {
-	attestSrv := makeAttestationServer(t, false)
+func TestMetrics(t *testing.T) { testtls.RunWithFallbackRoot(t, runTestMetrics) }
+
+func runTestMetrics(t *testing.T, authority *testtls.Authority) {
+	t.Helper()
+	attestSrv := makeAttestationServer(t, authority, false)
 	defer attestSrv.Close()
 
 	proxySrv := newProxyServer(t, buildConfig(attestSrv.URL, false))

@@ -434,10 +434,10 @@ func TestPrintReportDiff_DifferentLengths(t *testing.T) {
 }
 
 func TestRun_EmptyRaw_NoTDX(t *testing.T) {
-	// Verify nil-guard paths: empty attestation returns a report (not an error).
+	// Missing evidence must fail before the caller can publish a report.
 	cfg := &config.Config{
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "http://test", APIKey: ""},
+			"venice": {Name: "venice", BaseURL: "https://test", Routes: []config.VeniceRoute{{Model: "test-model", Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack}}, APIKey: ""},
 		},
 	}
 	cp := cfg.Providers["venice"]
@@ -455,20 +455,16 @@ func TestRun_EmptyRaw_NoTDX(t *testing.T) {
 		Nonce:        attestation.NewNonce(),
 		CapturedE2EE: &attestation.E2EETestResult{Detail: "skipped in test"},
 	})
-	if err != nil {
-		t.Fatalf("Run with empty raw: %v", err)
+	if err == nil || report != nil || !strings.Contains(err.Error(), "configured v1 route") {
+		t.Fatalf("empty evidence did not fail before verification: %v", err)
 	}
-	if report == nil {
-		t.Fatal("expected non-nil report")
-	}
-	t.Logf("factors: %d", len(report.Factors))
 }
 
 func TestRun_EmptyRaw_WithCapture(t *testing.T) {
 	// Exercises the capture-save and verifyCapture (self-check) code paths.
 	cfg := &config.Config{
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "http://test", APIKey: ""},
+			"venice": {Name: "venice", BaseURL: "https://test", Routes: []config.VeniceRoute{{Model: "test-model", Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack}}, APIKey: ""},
 		},
 	}
 	cp := cfg.Providers["venice"]
@@ -487,13 +483,9 @@ func TestRun_EmptyRaw_WithCapture(t *testing.T) {
 		CapturedE2EE: &attestation.E2EETestResult{Detail: "skipped in test"},
 		CaptureDir:   captureDir,
 	})
-	if err != nil {
-		t.Fatalf("Run with capture: %v", err)
+	if err == nil || report != nil || !strings.Contains(err.Error(), "configured v1 route") {
+		t.Fatalf("empty evidence did not fail before verification: %v", err)
 	}
-	if report == nil {
-		t.Fatal("expected non-nil report")
-	}
-	t.Logf("factors: %d, captureDir: %s", len(report.Factors), captureDir)
 }
 
 // minimalAttestTransport serves a minimal Venice attestation JSON response.
@@ -574,7 +566,7 @@ func (f failTransport) RoundTrip(_ *http.Request) (*http.Response, error) { retu
 func TestRun_CaptureOnFetchError(t *testing.T) {
 	cfg := &config.Config{
 		Providers: map[string]*config.Provider{
-			"venice": {Name: "venice", BaseURL: "http://test", APIKey: ""},
+			"venice": {Name: "venice", BaseURL: "https://test", Routes: []config.VeniceRoute{{Model: "test-model", Upstream: "test/model", Protocol: "v1", Format: attestation.FormatDstack}}, APIKey: ""},
 		},
 	}
 	cp := cfg.Providers["venice"]

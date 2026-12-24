@@ -2,14 +2,19 @@ package venice_test
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
-	"github.com/13rac1/teep/internal/provider"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/config"
+	"github.com/13rac1/teep/internal/jsonstrict"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/venice"
 )
 
@@ -18,6 +23,8 @@ import (
 // short placeholder values — real attestation verification happens in the
 // attestation package.
 const validAttestationJSON = `{
+ "ohttp_attestation":{"signing_algo":"ed25519","signing_key":"89154a43a47684742c3d1753252bb6f49f61da9d8c84fc9b1def2df130cb2d93","key_config":"01002090058c10392d01f8ab34b923a16eb8f6b00a85fa54056d838770a1b8bdee2c4c00080001000100010003","signature":"3c3a6716e7897bed65539c6b2750c07a3d84cc6f61aa1e4d9982b4c35e3c831b19aa7a70e5107a2793b0902a6a50d8736935eb86b074272195c0e0f96ff6780e"},"ohttp_key_config":null,
+ "gpu_evidence_omitted":false,
 	"verified": true,
 	"nonce": "aabbccddeeff00112233445566778899aabbccddeeff001122334455667788990000000000000000000000000000000000000000000000000000000000000000",
 	"model": "e2ee-qwen3-5-122b-a10b",
@@ -40,7 +47,7 @@ const validAttestationJSON = `{
 		"key_provider_info": "kms",
 		"mr_aggregated": "aabbccdd",
 		"os_image_hash": "9b69bb16aabbccdd",
-		"tcb_info": {},
+		"tcb_info": {"app_compose":"test"},
 		"vm_config": "tdx-vm"
 	},
 	"server_verification": {"tdx": {"valid": true, "signatureValid": true, "certificateChainValid": true, "rootCaPinned": true, "attestationKeyMatch": true, "reportData": "", "measurements": {"mrtd": "", "mrconfigid": "", "mrowner": "", "mrownerconfig": "", "rtmr0": "", "rtmr1": "", "rtmr2": "", "rtmr3": "", "tdAttributes": "", "xfam": ""}, "crlCheck": {"checked": true, "revoked": false}}, "nvidia": {"valid": true, "signatureVerified": true, "certificateChainStatus": {"valid": true, "intermediatePinned": true, "leafCertExpiry": ""}}, "signingAddressBinding": {"bound": true, "reportDataAddress": ""}, "nonceBinding": {"bound": true, "method": "raw"}, "nvidiaNonceBinding": {"bound": true, "method": "nvidia_payload"}, "verifiedAt": "2026-03-22T13:41:02.018Z", "verificationDurationMs": 327},
@@ -59,85 +66,59 @@ const validAttestationJSON = `{
 // attestation response with the given HTTP status code.
 func makeAttestationServer(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
 }
 
-func TestAttester_FetchAttestation_Success(t *testing.T) {
-	srv := makeAttestationServer(t, http.StatusOK, validAttestationJSON)
-	defer srv.Close()
-
-	a := venice.NewAttester(srv.URL, "test-api-key")
-	nonce := attestation.NewNonce()
-
-	raw, err := a.FetchAttestation(context.Background(), "e2ee-qwen3-5-122b-a10b", nonce)
+func testAttester(t *testing.T, srv *httptest.Server, key string) *venice.Attester {
+	t.Helper()
+	a, err := venice.NewAttester(srv.URL, key, []config.VeniceRoute{{Model: "model", Upstream: "test/id", Protocol: "v1", Format: attestation.FormatDstack}, {Model: "e2ee-qwen3-8-27b", Upstream: "Qwen/Qwen3.8-27B", Protocol: "v1", Format: attestation.FormatDstack}}, true)
 	if err != nil {
-		t.Fatalf("FetchAttestation returned unexpected error: %v", err)
+		t.Fatal(err)
 	}
-
-	if !raw.Verified {
-		t.Error("Verified = false, want true")
-	}
-	if raw.Model != "e2ee-qwen3-5-122b-a10b" {
-		t.Errorf("Model = %q, want %q", raw.Model, "e2ee-qwen3-5-122b-a10b")
-	}
-	if raw.TEEProvider != "TDX+NVIDIA" {
-		t.Errorf("TEEProvider = %q, want %q", raw.TEEProvider, "TDX+NVIDIA")
-	}
-	if raw.IntelQuote == "" {
-		t.Error("IntelQuote is empty, want non-empty")
-	}
-	if raw.NvidiaPayload == "" {
-		t.Error("NvidiaPayload is empty, want non-empty")
-	}
-	if raw.SigningKey == "" {
-		t.Error("SigningKey is empty, want non-empty")
-	}
-	if raw.SigningAddress != "0xdeadbeef" {
-		t.Errorf("SigningAddress = %q, want %q", raw.SigningAddress, "0xdeadbeef")
-	}
+	a.SetClient(srv.Client())
+	return a
 }
 
-func TestAttester_FetchAttestation_ExtendedFields(t *testing.T) {
-	srv := makeAttestationServer(t, http.StatusOK, validAttestationJSON)
-	defer srv.Close()
-
-	a := venice.NewAttester(srv.URL, "test-api-key")
-	raw, err := a.FetchAttestation(context.Background(), "e2ee-qwen3-5-122b-a10b", attestation.NewNonce())
+func TestAttester_FetchAttestation_Success(t *testing.T) {
+	body, err := os.ReadFile("../../integration/testdata/current/venice_dstack/responses/0001_api.venice.ai_api_v1_tee_attestation.body")
 	if err != nil {
-		t.Fatalf("FetchAttestation: %v", err)
+		t.Fatal(err)
 	}
-
-	checks := []struct {
-		name string
-		got  string
-		want string
-	}{
-		{"TEEHardware", raw.TEEHardware, "intel-tdx"},
-		{"SigningAlgo", raw.SigningAlgo, "ecdsa"},
-		{"UpstreamModel", raw.UpstreamModel, "Qwen/Qwen3.5-122B-A10B"},
-		{"AppName", raw.AppName, "dstack-nvidia-0.5.5"},
-		{"ComposeHash", raw.ComposeHash, "242a6272abcdef01"},
-		{"OSImageHash", raw.OSImageHash, "9b69bb16aabbccdd"},
-		{"DeviceID", raw.DeviceID, "aa781567bbccddee"},
-		{"NonceSource", raw.NonceSource, "client"},
+	var echo struct {
+		Nonce string `json:"nonce"`
 	}
-	for _, tc := range checks {
-		if tc.got != tc.want {
-			t.Errorf("%s = %q, want %q", tc.name, tc.got, tc.want)
+	if _, _, err := jsonstrict.Unmarshal(body, &echo); err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := attestation.ParseNonce(echo.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "e2ee-qwen3-8-27b"
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		q := r.URL.Query()
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tee/attestation" || q.Get("model") != model || subtle.ConstantTimeCompare([]byte(q.Get("nonce")), []byte(nonce.Hex())) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer test-key")) != 1 {
+			t.Error("unexpected attestation request")
 		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	a := testAttester(t, srv, "test-key")
+	if _, err := a.FetchAttestation(t.Context(), "unknown", nonce); err == nil || calls.Load() != 0 {
+		t.Fatal("unlisted route sent an attestation request")
 	}
-	if raw.EventLogCount != 2 {
-		t.Errorf("EventLogCount = %d, want 2", raw.EventLogCount)
+	raw, err := a.FetchAttestation(t.Context(), model, nonce)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if raw.CandidatesAvail != 6 {
-		t.Errorf("CandidatesAvail = %d, want 6", raw.CandidatesAvail)
-	}
-	if raw.CandidatesEval != 1 {
-		t.Errorf("CandidatesEval = %d, want 1", raw.CandidatesEval)
+	if calls.Load() != 1 || raw.Model != model || raw.UpstreamModel != "Qwen/Qwen3.8-27B" || raw.SigningAlgo != "ecdsa" || raw.SigningKey == "" || raw.IntelQuote == "" || raw.NvidiaPayload == "" || raw.EventLogCount == 0 || raw.AppName == "" || raw.ComposeHash == "" || raw.DeviceID == "" || raw.OSImageHash == "" || raw.CandidatesAvail == 0 || raw.CandidatesEval == 0 {
+		t.Error("incomplete dstack evidence")
 	}
 }
 
@@ -190,86 +171,11 @@ func mustMarshal(t *testing.T, v any) string {
 	return string(b)
 }
 
-func TestAttester_FetchAttestation_EchoesNonce(t *testing.T) {
-	// The server captures the nonce query parameter and echoes it back.
-	var capturedNonce string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedNonce = r.URL.Query().Get("nonce")
-		resp := map[string]any{
-			"verified":       true,
-			"nonce":          capturedNonce,
-			"model":          "e2ee-test",
-			"tee_provider":   "TDX",
-			"signing_key":    "04" + "aa" + "bb" + "cc", // placeholder
-			"intel_quote":    "dGVzdA==",
-			"nvidia_payload": "",
-		}
-		_ = json.NewEncoder(w).Encode(resp)
-	}))
-	defer srv.Close()
-
-	a := venice.NewAttester(srv.URL, "key")
-	nonce := attestation.NewNonce()
-
-	raw, err := a.FetchAttestation(context.Background(), "e2ee-test", nonce)
-	if err != nil {
-		t.Fatalf("FetchAttestation: %v", err)
-	}
-
-	if capturedNonce != nonce.Hex() {
-		t.Errorf("server received nonce %q, want %q", capturedNonce, nonce.Hex())
-	}
-	if raw.Nonce != nonce.Hex() {
-		t.Errorf("RawAttestation.Nonce = %q, want %q", raw.Nonce, nonce.Hex())
-	}
-}
-
-func TestAttester_FetchAttestation_SendsAuthHeader(t *testing.T) {
-	var capturedAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedAuth = r.Header.Get("Authorization")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(validAttestationJSON))
-	}))
-	defer srv.Close()
-
-	a := venice.NewAttester(srv.URL, "my-secret-key")
-	_, err := a.FetchAttestation(context.Background(), "e2ee-model", attestation.NewNonce())
-	if err != nil {
-		t.Fatalf("FetchAttestation: %v", err)
-	}
-
-	want := "Bearer my-secret-key"
-	if capturedAuth != want {
-		t.Errorf("Authorization header = %q, want %q", capturedAuth, want)
-	}
-}
-
-func TestAttester_FetchAttestation_SendsModelParam(t *testing.T) {
-	var capturedModel string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capturedModel = r.URL.Query().Get("model")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(validAttestationJSON))
-	}))
-	defer srv.Close()
-
-	a := venice.NewAttester(srv.URL, "key")
-	_, err := a.FetchAttestation(context.Background(), "e2ee-qwen3-5-122b-a10b", attestation.NewNonce())
-	if err != nil {
-		t.Fatalf("FetchAttestation: %v", err)
-	}
-
-	if capturedModel != "e2ee-qwen3-5-122b-a10b" {
-		t.Errorf("model query param = %q, want %q", capturedModel, "e2ee-qwen3-5-122b-a10b")
-	}
-}
-
 func TestAttester_FetchAttestation_HTTP500(t *testing.T) {
 	srv := makeAttestationServer(t, http.StatusInternalServerError, `{"error":"internal server error"}`)
 	defer srv.Close()
 
-	a := venice.NewAttester(srv.URL, "key")
+	a := testAttester(t, srv, "key")
 	_, err := a.FetchAttestation(context.Background(), "model", attestation.NewNonce())
 	if err == nil {
 		t.Fatal("expected error for HTTP 500, got nil")
@@ -280,7 +186,7 @@ func TestAttester_FetchAttestation_HTTP401(t *testing.T) {
 	srv := makeAttestationServer(t, http.StatusUnauthorized, `{"error":"unauthorized"}`)
 	defer srv.Close()
 
-	a := venice.NewAttester(srv.URL, "bad-key")
+	a := testAttester(t, srv, "bad-key")
 	_, err := a.FetchAttestation(context.Background(), "model", attestation.NewNonce())
 	if err == nil {
 		t.Fatal("expected error for HTTP 401, got nil")
@@ -291,7 +197,7 @@ func TestAttester_FetchAttestation_InvalidJSON(t *testing.T) {
 	srv := makeAttestationServer(t, http.StatusOK, `not json at all`)
 	defer srv.Close()
 
-	a := venice.NewAttester(srv.URL, "key")
+	a := testAttester(t, srv, "key")
 	_, err := a.FetchAttestation(context.Background(), "model", attestation.NewNonce())
 	if err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
@@ -299,13 +205,13 @@ func TestAttester_FetchAttestation_InvalidJSON(t *testing.T) {
 }
 
 func TestAttester_FetchAttestation_ContextCancelled(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Block indefinitely — the cancelled context should abort before this matters.
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
-	a := venice.NewAttester(srv.URL, "key")
+	a := testAttester(t, srv, "key")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 
@@ -317,8 +223,7 @@ func TestAttester_FetchAttestation_ContextCancelled(t *testing.T) {
 
 func TestAttester_FetchAttestation_InvalidBaseURL(t *testing.T) {
 	// A base URL with a control character that makes url.Parse fail.
-	a := venice.NewAttester("://bad url\x00", "key")
-	_, err := a.FetchAttestation(context.Background(), "model", attestation.NewNonce())
+	_, err := venice.NewAttester("://bad url", "key", nil, true)
 	if err == nil {
 		t.Fatal("expected error for invalid base URL, got nil")
 	}
@@ -603,7 +508,10 @@ func TestPreparer_PrepareRequest_NilHeaders(t *testing.T) {
 }
 
 func TestAttester_SetClient(t *testing.T) {
-	a := venice.NewAttester("https://api.venice.ai", "key")
+	a, err := venice.NewAttester("https://api.venice.ai", "key", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.SetClient(&http.Client{})
 	t.Log("SetClient accepted non-nil client")
 }
@@ -629,6 +537,29 @@ func TestParseAttestationResponse_UnrecognizedFormatErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error = %q, want it to contain %q", err.Error(), tt.want)
+			}
+		})
+	}
+}
+
+func TestDstackEchoes(t *testing.T) {
+	for _, tc := range []struct{ field, from, to string }{
+		{"GPU omission", `"gpu_evidence_omitted":false`, `"gpu_evidence_omitted":true`},
+		{"signing key", `"signing_key": "04`, `"signing_key": "03`},
+		{"request nonce", `"request_nonce": "aa`, `"request_nonce": "bb`},
+		{"VM configuration", `"vm_config": "tdx-vm"`, `"vm_config": ""`},
+		{"quote", `"intel_quote":`, `"quote":"other","intel_quote":`},
+		{"missing primary key", `"signing_public_key":`, `"other":`},
+		{"null quote", `"intel_quote":`, `"quote":null,"intel_quote":`},
+		{"auxiliary signature", `"signature":"`, `"signature":"00`},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			altered := strings.Replace(validAttestationJSON, tc.from, tc.to, 1)
+			if !strings.Contains(validAttestationJSON, tc.from) {
+				t.Fatal("missing test field")
+			}
+			if raw, err := venice.ParseAttestationResponse(t.Context(), []byte(altered)); err == nil || raw != nil {
+				t.Fatal("accepted inconsistent evidence")
 			}
 		})
 	}

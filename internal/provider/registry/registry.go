@@ -42,6 +42,9 @@ func New(
 	policy attestation.MeasurementPolicy,
 	gatewayPolicy attestation.MeasurementPolicy,
 ) (*provider.Provider, error) {
+	if cp.Routes != nil && cp.Name != "venice" {
+		return nil, errors.New("only Venice accepts routes")
+	}
 	if err := Disabled(cp.Name); err != nil {
 		return nil, err
 	}
@@ -68,7 +71,12 @@ func New(
 		p.SEVCertsFromProvider = false
 		p.UnprobedModels = provider.NoUnprobedModels
 		p.ChatPath = "/api/v1/chat/completions"
-		p.Attester = venice.NewAttester(cp.BaseURL, cp.APIKey, offline)
+		attester, err := venice.NewAttester(cp.BaseURL, cp.APIKey, cp.Routes, offline)
+		if err != nil {
+			return nil, err
+		}
+		p.Attester = attester
+		p.ValidateModel = attester.ValidateModel
 		p.Preparer = venice.NewPreparer(cp.APIKey)
 		p.Encryptor = venice.NewE2EE()
 		p.ReportDataVerifier = venice.ReportDataVerifier{}

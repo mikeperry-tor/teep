@@ -110,7 +110,7 @@ func onlineSources(srv *composeFilesServer) *ComposeSources {
 func cmReport(t *testing.T, sources *ComposeSources, instanceQuote string, cm []byte, nonce Nonce) map[string]FactorResult {
 	t.Helper()
 	raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
-	r := VerifyComposeManager(context.Background(), raw, offlineVerifier(context.Background(), instanceQuote), nonce, offlineVerifier, sources)
+	r := VerifyComposeManager(context.Background(), raw, nil, nil, offlineVerifier(context.Background(), instanceQuote), nonce, offlineVerifier, sources)
 	in := &ReportInput{Raw: raw, ComposeManager: r}
 	factors := map[string]FactorResult{}
 	for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
@@ -246,7 +246,7 @@ func TestComposeManagerQuoteCheckedBeforeFetch(t *testing.T) {
 				}
 			}
 			raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
-			r := VerifyComposeManager(t.Context(), raw, instance, nonce, verify, onlineSources(srv))
+			r := VerifyComposeManager(t.Context(), raw, nil, nil, instance, nonce, verify, onlineSources(srv))
 			in := &ReportInput{Raw: raw, ComposeManager: r}
 			factors := map[string]FactorResult{}
 			for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerActions} {
@@ -338,7 +338,7 @@ func TestComposeManagerRuleRefusals(t *testing.T) {
 		srv := serveComposeFiles(t, nil)
 		quote, cm, nonce := passingInstance(t)
 		raw := &RawAttestation{BackendFormat: FormatNear, ComposeManagerAttestation: cm}
-		r := VerifyComposeManager(context.Background(), raw, offlineVerifier(context.Background(), quote), nonce, offlineVerifier, newComposeSources(srv.URL, srv.Client(), true))
+		r := VerifyComposeManager(context.Background(), raw, nil, nil, offlineVerifier(context.Background(), quote), nonce, offlineVerifier, newComposeSources(srv.URL, srv.Client(), true))
 		if r.SourceErr == nil || !strings.Contains(r.SourceErr.Error(), "offline") {
 			t.Fatalf("SourceErr = %v, want offline", r.SourceErr)
 		}
@@ -499,10 +499,10 @@ func TestComposeManagerNotApplicableOrMissing(t *testing.T) {
 	}
 	raw := &RawAttestation{BackendFormat: FormatNear}
 	sources := NewComposeSources(nil, true)
-	if r := VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatDstack}, nil, Nonce{}, offlineVerifier, sources); r != nil {
+	if r := VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatDstack}, nil, nil, nil, Nonce{}, offlineVerifier, sources); r != nil {
 		t.Fatalf("dstack result = %+v, want nil", r)
 	}
-	r := VerifyComposeManager(context.Background(), raw, nil, Nonce{}, offlineVerifier, sources)
+	r := VerifyComposeManager(context.Background(), raw, nil, nil, nil, Nonce{}, offlineVerifier, sources)
 	in = &ReportInput{Raw: raw, ComposeManager: r}
 	for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
 		if f := eval(in)[0]; f.Status != Fail || !strings.Contains(f.Detail, "no compose_manager_attestation") {
@@ -523,7 +523,7 @@ func TestComposeManagerNilSourcesPanics(t *testing.T) {
 			t.Fatalf("recover() = %q, want a nil ComposeSources panic", msg)
 		}
 	}()
-	VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatNear}, nil, Nonce{}, offlineVerifier, nil)
+	VerifyComposeManager(context.Background(), &RawAttestation{BackendFormat: FormatNear}, nil, nil, nil, Nonce{}, offlineVerifier, nil)
 }
 
 // TestComposeSourcesConcurrentCheck checks the deployments of the passing
@@ -658,5 +658,42 @@ func TestComposeManagerRunningImage(t *testing.T) {
 	}
 	if running != a {
 		t.Fatalf("running = %s, want %s", running, a)
+	}
+}
+
+func TestManagerApplicability(t *testing.T) {
+	sources := NewComposeSources(nil, true)
+	for _, tc := range []struct {
+		name                                      string
+		format                                    BackendFormat
+		required, attached, launcher, bound, want bool
+	}{
+		{"near", FormatNear, false, false, false, false, true},
+		{"trusted route without manager or launcher", FormatDstack, true, false, false, false, true},
+		{"attached", FormatDstack, false, true, false, false, true},
+		{"bound launcher", FormatDstack, false, false, true, true, true},
+		{"unbound launcher", FormatDstack, false, false, true, false, false},
+		{"other dstack", FormatDstack, false, false, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &RawAttestation{BackendFormat: tc.format, RequireComposeManager: tc.required}
+			if tc.attached {
+				raw.ComposeManagerAttestation = []byte("{}")
+			}
+			in := &ReportInput{Raw: raw, Compose: &ComposeBindingResult{Checked: tc.bound}}
+			if tc.launcher {
+				in.Inventory.Images = []ComposeImage{{Repository: "nearaidev/compose-manager-launcher"}}
+			}
+			in.ComposeManager = VerifyComposeManager(t.Context(), raw, in.Compose, &in.Inventory, nil, Nonce{}, offlineVerifier, sources)
+			if (in.ComposeManager != nil) != tc.want {
+				t.Fatal("verification and route disagree")
+			}
+			for _, eval := range []evaluatorFunc{evalComposeManagerQuote, evalComposeManagerTCB, evalComposeManagerActions} {
+				f := eval(in)[0]
+				if tc.want && f.Status != Fail || !tc.want && f.Status != NotApplicable {
+					t.Errorf("%s=%v", f.Name, f.Status)
+				}
+			}
+		})
 	}
 }

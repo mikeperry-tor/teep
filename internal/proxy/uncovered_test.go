@@ -29,7 +29,7 @@ import (
 func newCoverageServer(t *testing.T, name string) *Server {
 	t.Helper()
 	s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{
-		name: {Name: name, BaseURL: "https://example.com", APIKey: "test-key", E2EE: true},
+		name: {Name: name, BaseURL: "https://api.venice.ai", APIKey: "test-key", E2EE: true},
 	}})
 	if err != nil {
 		t.Fatal(err)

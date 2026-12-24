@@ -40,6 +40,22 @@ func veniceReplayConfig(t *testing.T, baseURL string, disabled bool) (*config.Co
 	if disabled {
 		data += "e2ee = false\n"
 	}
+	data += `[[providers.venice.routes]]
+model="e2ee-qwen3-8-27b"
+upstream_model="Qwen/Qwen3.8-27B"
+protocol="v1"
+format="dstack"
+[[providers.venice.routes]]
+model="e2ee-gpt-oss-120b-p"
+upstream_model="openai/gpt-oss-120b"
+protocol="v1"
+format="aci/1"
+[[providers.venice.routes]]
+model="e2ee-glm-5-2-p"
+upstream_model="z-ai/glm-5.2"
+protocol="v1"
+format="aci/1"
+`
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +105,7 @@ func TestVerifyRun_Venice_Fixture(t *testing.T) {
 		t.Fatalf("verify.Run: %v", err)
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingActions(t, report)
 
 	assertMustPass(t, report, []string{"nonce_match", "tee_quote_present", "signing_key_present"})
 
@@ -180,7 +196,7 @@ func TestVerifyRun_WithCapture_Venice(t *testing.T) {
 		t.Fatal("expected non-nil report")
 	}
 	logReportScore(t, report)
-	assertNoEnforcedFailures(t, report)
+	assertMissingActions(t, report)
 
 	dirs, readErr := os.ReadDir(captureDir)
 	if readErr != nil {

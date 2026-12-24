@@ -13,7 +13,7 @@ func TestAuxiliaryEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := checkAuxiliary(body); err != nil {
+	if _, err := parseAuxiliary(body); err != nil {
 		t.Fatal(err)
 	}
 	var parsed auxiliaryEvidence
@@ -30,7 +30,7 @@ func TestAuxiliaryEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = checkAuxiliary(data)
+		_, err = parseAuxiliary(data)
 		if (err == nil) != want {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -41,7 +41,7 @@ func TestAuxiliaryEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unknown, err := checkAuxiliary(wire)
+	unknown, err := parseAuxiliary(wire)
 	if err != nil || len(unknown) != 1 || unknown[0] != "venice.ohttp_attestation.new_field" {
 		t.Fatalf("unknown fields: %v, %v", unknown, err)
 	}
@@ -69,4 +69,13 @@ func TestAuxiliaryEvidence(t *testing.T) {
 		altered[k] = string(value)
 		check(k, map[string]any{"ohttp_attestation": altered, "ohttp_key_config": nil}, false)
 	}
+}
+
+func parseAuxiliary(body []byte) ([]string, error) {
+	var aux auxiliaryEvidence
+	_, missing, err := jsonstrict.Unmarshal(body, &aux)
+	if err != nil {
+		return nil, err
+	}
+	return checkAuxiliary(&aux, missing)
 }

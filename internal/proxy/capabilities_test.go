@@ -29,7 +29,7 @@ type capabilities struct {
 // wantCapabilities is what construction sets for each provider. The
 // tinfoil_v3_direct case is unreachable while the provider is disabled.
 var wantCapabilities = map[string]capabilities{
-	"venice":           {keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
+	"venice":           {validates: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"nanogpt":          {keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"chutes":           {inapplicable: chutesProvider.InapplicableFactors()},
 	"neardirect":       {key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},

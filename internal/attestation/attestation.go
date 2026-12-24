@@ -273,8 +273,11 @@ type RawAttestation struct {
 	GatewaySigningAddress string          `json:"-"`
 	GatewayTLSFingerprint string          `json:"-"`
 
+	// RequireComposeManager comes from the local route, never the response.
+	RequireComposeManager bool `json:"-"`
+
 	// ComposeManagerAttestation is the compose_manager_attestation member
-	// of a NEAR model entry as served, empty when absent. VerifyComposeManager
+	// of a model entry as served, empty when absent. VerifyComposeManager
 	// decodes and verifies it.
 	ComposeManagerAttestation []byte `json:"-"`
 

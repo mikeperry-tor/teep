@@ -22,11 +22,16 @@ type VeniceRoutes struct {
 	byModel map[string]VeniceRoute
 }
 
+// UnknownModelError identifies a model outside the configured routes.
+type UnknownModelError struct{}
+
+func (*UnknownModelError) Error() string { return "no approved route for this model" }
+
 // Resolve returns a value so callers cannot mutate a shared route.
 func (r VeniceRoutes) Resolve(model string) (VeniceRoute, error) {
 	route, ok := r.byModel[model]
 	if !ok {
-		return VeniceRoute{}, errors.New("venice: no approved route for this model")
+		return VeniceRoute{}, &UnknownModelError{}
 	}
 	return route, nil
 }
