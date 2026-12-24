@@ -35,11 +35,11 @@ Set the provider API keys in the environment. For a new file, use
 configuration for verification. Set it to the new file after creation.
 
 ```sh
-teep verify --model e2ee-qwen3-32b --config-out "$HOME/.config/teep/config.toml" venice
+teep verify --model e2ee-glm-5-3-flash --config-out "$HOME/.config/teep/config.toml" venice
 export TEEP_CONFIG="$HOME/.config/teep/config.toml"
 
 # Additional models append and deduplicate
-teep verify --model e2ee-deepseek-r1-0528 --update-config venice
+teep verify --model e2ee-qwen-2-5-7b-p --update-config venice
 teep verify --model qwen2.5-72b-instruct --update-config neardirect
 ```
 

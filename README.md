@@ -57,7 +57,7 @@ Query `/v1/models` to see all available `provider:model` combinations:
 
 ```bash
 curl http://127.0.0.1:8337/v1/models | jq '.data[].id'
-# "venice:e2ee-qwen3-5-122b-a10b"
+# "venice:e2ee-glm-5-3-flash"
 # "neardirect:Qwen/Qwen3-VL-30B-A3B-Instruct"
 # "chutes:deepseek-ai/DeepSeek-V3-0324-TEE"
 # "tinfoil_v3_cloud:llama3-3-70b"
@@ -71,7 +71,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8337/v1", api_key="unused")
 resp = client.chat.completions.create(
-    model="venice:e2ee-qwen3-5-122b-a10b",
+    model="venice:e2ee-glm-5-3-flash",
     # model="neardirect:Qwen/Qwen3-VL-30B-A3B-Instruct",
     # model="chutes:deepseek-ai/DeepSeek-V3-0324-TEE",
     # model="tinfoil_v3_cloud:llama3-3-70b",
@@ -97,7 +97,7 @@ If any enforced check fails, teep blocks the request. Run `teep verify` to see t
 Run a standalone check against any configured provider:
 
 ```bash
-teep verify venice --model e2ee-qwen3-5-122b-a10b
+teep verify venice --model e2ee-glm-5-3-flash
 ```
 
 Teep checks up to 60 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).

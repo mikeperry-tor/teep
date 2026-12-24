@@ -1,4 +1,4 @@
-.PHONY: coverage coverage-full coverage-merge-children help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
+.PHONY: coverage coverage-full coverage-merge-children help build build-debug self-check test test-live test-fuzz integration integration-venice integration-neardirect integration-nearcloud integration-nanogpt integration-phalacloud integration-chutes integration-tinfoil integration-tinfoil-direct integration-neardirect-fixture integration-venice-fixture integration-nearcloud-fixture integration-chutes-fixture integration-tinfoil-fixture integration-tinfoil-direct-fixture vet teeplint lint check clean reports report-venice report-venice-aci report-neardirect report-nearcloud report-nanogpt report-phalacloud report-chutes report-tinfoil report-tinfoil-direct e2e-venice
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -58,8 +58,9 @@ test-live: ## Run live network tests (dials external hosts, requires internet)
 # integration-tinfoil-direct and report-tinfoil-direct are not in the aggregate targets: tinfoil_v3_direct is disabled.
 integration: integration-concurrent-providers integration-tinfoil integration-neardirect integration-nearcloud integration-venice integration-chutes integration-phalacloud integration-nanogpt integration-tinfoil-fixture integration-tinfoil-direct-fixture integration-neardirect-fixture integration-nearcloud-fixture integration-venice-fixture integration-chutes-fixture ## Run all integration tests
 
-integration-venice: ## Run Venice integration tests (requires VENICE_API_KEY)
-	TEEP_TESTS_LOAD_DOTENV=1 go test -count=1 -v -race -timeout 300s -run TestIntegration_Venice ./internal/proxy/
+export VENICE_E2EE_MODEL ?= e2ee-glm-5-3-flash
+integration-venice: ## Run Venice integration tests with VENICE_API_KEY and VENICE_E2EE_MODEL
+	go test -count=1 -v -race -timeout 300s -run TestIntegration_Venice ./internal/proxy/
 
 integration-neardirect: ## Run NEAR Direct integration tests (requires NEARAI_API_KEY)
 	TEEP_TESTS_LOAD_DOTENV=1 go test -count=1 -v -race -timeout 600s -run TestIntegration_NearDirect ./internal/proxy/
@@ -132,10 +133,10 @@ check: lint test ## Run lint + test
 reports: report-tinfoil report-neardirect report-nearcloud report-venice report-venice-aci report-chutes report-phalacloud report-nanogpt ## Run all attestation reports
 
 report-venice: build ## Verify Venice dstack attestation (requires VENICE_API_KEY)
-	./teep verify venice --model e2ee-qwen3-5-122b-a10b --log-level debug --capture /tmp/teep-attestation-venice
+	./teep verify venice --model e2ee-glm-5-3-flash --log-level debug --capture /tmp/teep-attestation-venice
 
 report-venice-aci: build ## Verify Venice ACI/1 attestation (requires VENICE_API_KEY)
-	./teep verify venice --model e2ee-glm-5-2-p --log-level debug --capture /tmp/teep-attestation-venice-aci
+	./teep verify venice --model e2ee-qwen-2-5-7b-p --log-level debug --capture /tmp/teep-attestation-venice-aci
 
 report-neardirect: build ## Verify NEAR Direct attestation (requires NEARAI_API_KEY)
 	./teep verify neardirect --model z-ai/glm-5.3-flash --log-level debug --capture /tmp/teep-attestation-neardirect

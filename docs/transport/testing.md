@@ -60,6 +60,7 @@ the production encryption and decryption paths.
 | Encrypted Venice chat and Explore use one generation per model. Dial errors, redirects and stale-key messages do not trigger replay. Late failures cannot remove replacements. | [Venice dispatch tests](../../internal/proxy/venice_store_test.go) |
 | Key-only admission requires encryption, the configured authority, a valid Venice key and a passing binding. Concurrent requests refresh once at the earlier of one hour and ACI expiry. | [Venice authorization tests](../../internal/proxy/authorization_venice_test.go) |
 | With retry disabled, a failed dial retains authorization and an encrypted key rejection removes the used generation. Neither schedules another attempt. | [TestAuthorizedSingleAttempt](../../internal/proxy/authorized_retry_policy_test.go) and [TestStandaloneTLSOnlyConnectionRetry](../../internal/verify/tls_probe_retry_test.go) |
+| Venice sends one chat per case and requires a complete response before it reads the report. Only a completed text reply can leave tool coverage unavailable. | [TestVeniceCompletion](../../internal/proxy/venice_completion_test.go) |
 | Successful gateway publication checks use two TLS comparisons per new scope. A refusal on the first comparison uses one. Cancellation of a waiter leaves shared work running. Owner shutdown ends pending comparisons. Confirmation, refusal and rate limits expire independently. A blocked report cannot authorize traffic. | [Gateway publication tests](../../internal/integration/gateway_publication_test.go) and [TestAuthorizationBlockedReportNotCached](../../internal/proxy/authorization_internal_test.go) |
 | A late Explore failure cannot change the delay after a failed report fetch. Active entries block fresh Explore requests. | [TestExploreReportCooldown](../../internal/proxy/explore_cooldown_test.go) and [TestNegativeCacheReportFailure](../../internal/attestation/attestation_test.go) |
 | Only a single valid Venice attestation retry hint can extend one cooldown. Concurrent callers share a failed fetch and another model can proceed. | [Header and provider tests](../../internal/provider/attestation_delay_test.go), [TestNegativeCacheScopedDelay](../../internal/attestation/attestation_test.go) and [TestVeniceAttestationCooldown](../../internal/proxy/venice_store_test.go) |
@@ -211,3 +212,19 @@ NearCloud positive replay uses
 and overwrites the gateway `PeerSPKIDER` with a freshly generated ECDSA P-256
 key to test mismatch rejection. Production replay must reject that evidence
 before inference; fixture tests do not waive TLS binding.
+
+### Venice live routes
+
+Export only `VENICE_API_KEY`. Confirm the deployment against the
+[Venice guide](../providers/venice/venice_support.md) before each run.
+`make integration-venice` selects `e2ee-glm-5-3-flash` for dstack.
+Use `VENICE_E2EE_MODEL=e2ee-qwen-2-5-7b-p make integration-venice` for
+ACI compatibility. Direct Go runs require an explicit selection.
+`make report-venice` and `make report-venice-aci` select the same models.
+
+Each test uses online verification. The dstack cases require a model quote,
+REPORTDATA binding and all three compose manager checks. ACI cases require
+a gateway quote, gateway REPORTDATA binding, key custody and visible allowed
+failures for the absent model quote and binding. Each encrypted case requires
+a confirmed encrypted response in its own report. The separate `NonStream`
+and `Streaming` controls explicitly disable E2EE.

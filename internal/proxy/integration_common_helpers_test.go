@@ -99,7 +99,7 @@ func integrationPost(t *testing.T, url, contentType string, body io.Reader) (*ht
 // with integrationClient's 5-minute timeout as an additional upper bound.
 func postChatIntegration(t *testing.T, proxyURL, model string, stream bool) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64}`, model, integrationPrompt, stream)
+	body := chatBodyForIntegration(model, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
 		t.Fatal("POST chat failed")
@@ -112,7 +112,7 @@ func postChatIntegration(t *testing.T, proxyURL, model string, stream bool) *htt
 // handling tool_calls, audio.data, and function_call fields in responses.
 func postChatWithTools(t *testing.T, proxyURL, model string, stream bool) *http.Response {
 	t.Helper()
-	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":128,"tool_choice":{"type":"function","function":{"name":"get_weather"}},"tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, stream)
+	body := toolChatBody(model, stream)
 	resp, err := integrationPostJSON(t, proxyURL+"/v1/chat/completions", body)
 	if err != nil {
 		t.Fatal("POST chat with tools failed")
@@ -215,8 +215,8 @@ func TestIntegrationConfigsUseServeAllowFailPolicy(t *testing.T) {
 			if !tlsOnlyNear && len(cfg.ProviderAllowFail) != 0 {
 				t.Fatal("integration config must not override provider allow_fail")
 			}
-			if (tt.providerName == "neardirect" || tt.providerName == "nearcloud") && cfg.Offline {
-				t.Fatal("positive NEAR integration requires online admission")
+			if (tt.providerName == "neardirect" || tt.providerName == "nearcloud" || tt.providerName == "venice") && cfg.Offline {
+				t.Fatal("positive integration requires online admission")
 			}
 			if providerCfg := cfg.Providers[tt.providerName]; providerCfg == nil {
 				t.Fatalf("missing provider %q", tt.providerName)
@@ -654,4 +654,12 @@ func assertStreamToolCallLeaves(t *testing.T, resp *http.Response, provider stri
 	assertToolCallLeavesPlaintext(t, provider, calls)
 	t.Logf("%s stream tool calls verified: %d", provider, len(calls))
 	return true
+}
+
+func chatBodyForIntegration(model string, stream bool) string {
+	return fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":64}`, model, integrationPrompt, stream)
+}
+
+func toolChatBody(model string, stream bool) string {
+	return fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":128,"tool_choice":{"type":"function","function":{"name":"get_weather"}},"tools":[{"type":"function","function":{"name":"get_weather","description":"Get the weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]}`, model, integrationToolPrompt, stream)
 }

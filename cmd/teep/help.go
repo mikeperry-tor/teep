@@ -817,7 +817,7 @@ Clients send requests to http://127.0.0.1:8337/v1/chat/completions (or the
 address set by TEEP_LISTEN_ADDR) using the same format as the OpenAI API.
 Model names must include the provider prefix: provider:model
 
-  venice:e2ee-qwen3-5-122b-a10b
+  venice:e2ee-glm-5-3-flash
   neardirect:Qwen/Qwen3-VL-30B-A3B-Instruct
   chutes:deepseek-ai/DeepSeek-V3-0324-TEE
   tinfoil_v3_cloud:meta-llama/Llama-4-Scout-17B-16E-Instruct
@@ -906,11 +906,11 @@ Exit codes:
       re-verified report differs from the captured one.
 
 Examples:
-  teep verify venice --model e2ee-deepseek-r1-0528
+  teep verify venice --model e2ee-qwen-2-5-7b-p
   teep verify neardirect --model qwen2.5-72b-instruct --capture ./captures
   teep verify --reverify ./captures/neardirect_qwen2.5-72b-instruct_20260404_120000
   teep verify nearcloud --model Qwen/Qwen3.5-122B-A10B --log-level debug
-  teep verify venice --model e2ee-qwen3-32b --update-config
+  teep verify venice --model e2ee-glm-5-3-flash --update-config
 
 See 'teep help tiers' for how factors are scored, 'teep help factors'
 for descriptions of all verification factors, or 'teep help measurements'
@@ -936,18 +936,18 @@ Quickstart: Bootstrap Allowlists from Observed Values
 
   1. Run verification and save observed values to your config:
 
-       teep verify venice --model e2ee-qwen3-32b --update-config
+       teep verify venice --model e2ee-glm-5-3-flash --update-config
 
      This writes the observed MRSEAM, MRTD, and RTMR0-2 values to
      [providers.venice.policy] in $TEEP_CONFIG, with deduplication.
 
   2. To write to a different file instead of $TEEP_CONFIG:
 
-       teep verify venice --model e2ee-qwen3-32b --config-out ./teep.toml
+       teep verify venice --model e2ee-glm-5-3-flash --config-out ./teep.toml
 
   3. Run against additional models to capture all deployment classes:
 
-       teep verify venice --model e2ee-deepseek-r1-0528 --update-config
+       teep verify venice --model e2ee-qwen-2-5-7b-p --update-config
 
      New values are appended and deduplicated.
 

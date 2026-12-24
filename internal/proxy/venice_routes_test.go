@@ -47,13 +47,13 @@ func TestVeniceRouteRefusal(t *testing.T) {
 				}
 			}
 		}
-		for _, id := range []string{"unknown", model} {
+		for _, id := range []string{"e2ee-qwen3-5-122b-a10b", "e2ee-glm-5-2-p", model} {
 			for _, path := range []string{"/explore/attest", "/v1/chat/completions"} {
 				rr := httptest.NewRecorder()
 				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"venice:`+id+`","messages":[{"role":"user","content":"test"}]}`))
 				req.Header.Set("Content-Type", "application/json")
 				s.ServeHTTP(rr, req)
-				if id == "unknown" && (rr.Code != http.StatusBadRequest || strings.TrimSpace(rr.Body.String()) != "unknown_model") {
+				if id != model && (rr.Code != http.StatusBadRequest || strings.TrimSpace(rr.Body.String()) != "unknown_model") {
 					t.Errorf("unknown route on %s returned %d", path, rr.Code)
 				}
 				if rr.Code < 400 {
@@ -69,14 +69,14 @@ func TestVeniceRouteRefusal(t *testing.T) {
 					t.Error("published key after route refusal")
 				}
 			}
-			if id == "unknown" {
+			if id != model {
 				rr := httptest.NewRecorder()
-				s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/tee/report?provider=venice&model=unknown", http.NoBody))
+				s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/tee/report?provider=venice&model="+id, http.NoBody))
 				if rr.Code != http.StatusBadRequest || strings.TrimSpace(rr.Body.String()) != "unknown_model" {
 					t.Errorf("unknown report route returned %d", rr.Code)
 				}
 			}
-			if id == "unknown" && gets.Load() != 0 {
+			if id != model && gets.Load() != 0 {
 				t.Error("sent unlisted route")
 			}
 		}
