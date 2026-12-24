@@ -171,8 +171,9 @@ func unprobedDetail(kind string) string {
 	return "not probed: the model serves " + kind + "; the verify probe sends a chat completion"
 }
 
-// Canonical probes always use encryption, even for a TLS-only proxy.
-func (opts *Options) encryptedProbe() bool {
+// The report defers the encryption check for canonical probes even
+// when the operator disables proxy encryption.
+func (opts *Options) deferEncryptionCheck() bool {
 	return opts.Provider.E2EE || opts.prov.ACISessions
 }
 
@@ -181,7 +182,7 @@ func (opts *Options) encryptedProbe() bool {
 // table lists: a model that serves an endpoint the chat probe does not cover.
 // Blocked reports and captured outcomes keep their original results.
 func markUnprobedModel(opts *Options, report *attestation.VerificationReport) bool {
-	if report == nil || report.Blocked() || !opts.encryptedProbe() || opts.CapturedE2EE != nil {
+	if report == nil || report.Blocked() || nearTLSOnly(opts) || opts.CapturedE2EE != nil {
 		return false
 	}
 	kind, ok := opts.prov.UnprobedModels(opts.ModelName)

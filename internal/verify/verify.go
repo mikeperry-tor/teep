@@ -385,7 +385,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         (prov.UsesTLSBinding && ev.opts.encryptedProbe()) || ev.opts.pendingVeniceProbe(),
+		E2EEConfigured:         (prov.UsesTLSBinding && ev.opts.deferEncryptionCheck()) || ev.opts.pendingVeniceProbe(),
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
