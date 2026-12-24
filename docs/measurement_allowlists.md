@@ -136,9 +136,10 @@ gateway_rtmr2_allow = ["..."]
 ```
 
 The captured ACI/1 gateway evidence matches non-dev dstack releases:
-`dstack-0.5.12` for Venice and NanoGPT, `dstack-0.5.15` for Phala Cloud at
+`dstack-0.5.12` for Venice in November 2026 and NanoGPT, `dstack-0.5.15` for Phala Cloud at
 `tee.redpill.ai`, and `dstack-0.6.7` for Phala Cloud at
-`rapid.inference.phala.com`.
+`rapid.inference.phala.com`. The [December Venice gateway report](plans/venice_2026-12-24/aci/report.txt)
+records MRTD `2a674327c50218db...` for dstack-0.6.7.
 The Go defaults (`aci.GatewayMeasurementPolicy`) check MRTD/MRSEAM against
 the shared dstack gateway allowlist, and RTMR1/RTMR2 against the values of
 the reproduced release images (below). They omit RTMR0, which depends on the
@@ -553,6 +554,19 @@ releases from `Dstack-TEE/meta-dstack` apply to every dstack GPU provider,
 not only NEAR. Non-GPU `dstack-*` gateway MRTDs stay in
 `DstackGatewayMeasurementPolicy` so GPU model CVMs do not accept gateway-only
 firmware images.
+
+The five December Venice model samples specify the same parameters. The
+release archive has SHA-256
+`6dceb97c57cb2a875bc19293ab0264f01b7c98c287ab2018714a08f3bf2b7dcd`.
+The image digest is
+`3bb7d262416f47db06855d7b7cf7d380538747206014b3c0adcddfef9b7c4ef2`.
+The Venice check used [dstack-mr at v0.5.15](https://github.com/Dstack-TEE/dstack/blob/95f2351ad6cb9419569c7f59ffac02b7e6d2cbc5/dstack-mr/src/machine.rs)
+with a local entry point that ran the MRTD, RTMR1 and RTMR2 calculations
+from `measure_with_logs`. It omitted the independent ACPI calculation for
+RTMR0 because `dstack-acpi-tables` was unavailable. All three results match
+the quoted values. Venice includes the two boot values in the model policy.
+This check does not approve the hardware configuration. Teep compares each
+register separately. A match does not identify a unique release.
 
 ### RTMR0 — Hardware Configuration
 

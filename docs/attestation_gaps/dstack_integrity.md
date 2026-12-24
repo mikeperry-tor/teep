@@ -346,7 +346,7 @@ teep ships default allowlists: `MRSEAM` and `MRTD` in `internal/attestation/dsta
 
 - `compose_binding` and `event_log_integrity` are enforced for neardirect, nearcloud and venice (dstack), and allowed for nanogpt and phalacloud.
 - `tee_measurement` is enforced for venice (dstack), and allowed for neardirect, nearcloud, nanogpt and phalacloud.
-- `tee_hardware_config` and `tee_boot_config` are allowed for every dstack provider. On 2026-11-14 they failed without blocking: `tee_boot_config` on every NEAR and Venice dstack report, and `tee_hardware_config` on every Venice dstack report. The NEAR lists have since gained the `RTMR1` and `RTMR2` of `dstack-nvidia-0.5.15` (reproduced with `dstack-mr measure`); the Venice list has not.
+- `tee_hardware_config` and `tee_boot_config` are allowed for every dstack provider. On 2026-11-14 they failed without blocking: `tee_boot_config` on every NEAR and Venice dstack report, and `tee_hardware_config` on every Venice dstack report. NEAR and Venice include the [reproduced GPU release measurements](../measurement_allowlists.md#mrtd--virtual-firmware-image) for RTMR1 and RTMR2 of `dstack-nvidia-0.5.15`. The December Venice RTMR0 still fails the hardware policy.
 - `gateway_tee_measurement` is allowed for nearcloud and for the ACI/1 providers.
 
 Boot-chain checks use the effective measurement policy. NearDirect and NearCloud
@@ -356,7 +356,11 @@ from the effective `allow_fail` list. NearCloud applies the same rule to
 `gateway_tee_measurement`. Approval of application images requires separate
 publisher evidence for the bound compose.
 
-Because providers do not publish authenticated measurement baselines in-band, teep operators must either derive values from source (feasible for `MRSEAM` and `MRTD`, difficult for `RTMR0`–`RTMR2` without hardware specs) or bootstrap them from observation (`teep verify --update-config`). Either way, the operator bears the burden of detecting and responding to legitimate infrastructure changes, with no automated mechanism to distinguish a routine dstack upgrade from a compromised lower stack.
+Operators can reproduce boot measurements from published release images.
+The provider still supplies deployment parameters and identifies the active
+configuration. A matching quote does not establish that the operator approved
+that configuration. Values from `teep verify --update-config` require an
+independent check before approval.
 
 ### Policy Configuration and Report Metadata
 
