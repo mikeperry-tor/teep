@@ -36,6 +36,17 @@ func TestVeniceRouteRefusal(t *testing.T) {
 		}
 		t.Cleanup(s.Close)
 		s.providers[cp.Name].Attester.(*venice.Attester).SetClient(upstream.Client())
+		if encrypted {
+			for _, count := range []string{`"n":2`, `"n":2,"\u006e":1`} {
+				rr := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"venice:`+model+`","messages":[{"role":"user","content":"test"}],`+count+`}`))
+				req.Header.Set("Content-Type", "application/json")
+				s.ServeHTTP(rr, req)
+				if rr.Code != http.StatusBadRequest || gets.Load() != 0 || posts.Load() != 0 {
+					t.Errorf("invalid choice count: status=%d attestations=%d posts=%d", rr.Code, gets.Load(), posts.Load())
+				}
+			}
+		}
 		for _, id := range []string{"unknown", model} {
 			for _, path := range []string{"/explore/attest", "/v1/chat/completions"} {
 				rr := httptest.NewRecorder()

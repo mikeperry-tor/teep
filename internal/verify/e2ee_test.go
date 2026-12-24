@@ -862,7 +862,7 @@ func TestDoE2EEStreamTest_NestedOptionalFieldPlaintextAllowed(t *testing.T) {
 // --------------------------------------------------------------------------
 
 // TestDoE2EEStreamTest_RequiredPathArrivesAsArray verifies that
-// verifyDeltaLeafEncryption fails closed when a field the policy declares as
+// the probe fails closed when a field the policy declares as
 // an encrypted leaf (e.g. logprobs.content[].bytes) arrives as a JSON array
 // instead of an encrypted string.
 func TestDoE2EEStreamTest_RequiredPathArrivesAsArray(t *testing.T) {
@@ -932,7 +932,7 @@ func TestDoE2EEStreamTest_RequiredPathArrivesAsScalar(t *testing.T) {
 }
 
 // TestDoE2EEStreamTest_MultimodalContentPartsArray verifies that
-// verifyDeltaLeafEncryption accepts a multimodal content-parts array where the
+// the probe accepts a multimodal content-parts array where the
 // encrypted leaf is content[].text rather than the array container itself.
 func TestDoE2EEStreamTest_MultimodalContentPartsArray(t *testing.T) {
 	// Simulate a streaming response where content is a content-parts array and
@@ -967,7 +967,7 @@ func TestDoE2EEStreamTest_MultimodalContentPartsArray(t *testing.T) {
 }
 
 // TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted verifies that
-// verifyDeltaLeafEncryption fails closed when content is an array but content[].text
+// the probe fails closed when content is an array but content[].text
 // is not marked as an encrypted field.
 func TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted(t *testing.T) {
 	chunk := `{"choices":[{"delta":{"content":[{"type":"text","text":"plain-text"}]}}]}`
@@ -1775,5 +1775,42 @@ func TestStandaloneEncryptedErrorAuthentication(t *testing.T) {
 	}
 	if err := standaloneInferenceError(resp, session, ""); !errors.Is(err, e2ee.ErrDecryptionFailed) {
 		t.Fatalf("authentication failure=%v", err)
+	}
+}
+
+func TestSingleEncryptedChatProbe(t *testing.T) {
+	s, err := e2ee.NewVeniceSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Zero()
+	ct, err := e2ee.EncryptVenice([]byte("answer"), s.ClientPubKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := fmt.Sprintf(`{"index":0,"delta":{"content":%q}}`, ct)
+	for _, body := range []string{
+		`{"choices":[` + first + `,{"index":1,"delta":{"content":"clear"}}]}`,
+		`{"choices":[` + first + `]}` + "\n\ndata: " + `{"choices":[{"index":1,"delta":{"role":"assistant"}}]}`,
+	} {
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("data: " + body + "\n\ndata: [DONE]\n\n"))}
+		if outcome := verifyE2EEStreamResponse(resp, s, "venice", slog.Default()); outcome.Err == nil {
+			t.Error("probe confirmed unchecked choice")
+		}
+	}
+}
+
+func TestChatProbeNestedLogprobs(t *testing.T) {
+	session := &mockDecryptor{isEncryptedFn: func(v string) bool { return v == "enc" }, responsePolicyFn: func(path string, _ e2ee.EndpointType) bool {
+		return path == "content" || path == "logprobs.content[].token"
+	}}
+	for _, token := range []string{`"Token":"clear"`, `"token":"enc"`} {
+		input := "data: " + `{"choices":[{"delta":{"content":"enc"},"logprobs":{"content":[{` + token + `}]}}]}` + "\n\ndata: [DONE]\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(input))}
+		var logs bytes.Buffer
+		result := verifyE2EEStreamResponse(resp, session, "nearcloud", slog.New(slog.NewTextHandler(&logs, nil)))
+		if (result.Err == nil) != strings.Contains(token, "enc") || strings.Contains(logs.String(), "did not verify encryption") {
+			t.Errorf("unexpected probe result: %v", result.Err)
+		}
 	}
 }

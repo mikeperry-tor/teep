@@ -623,6 +623,10 @@ func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, versi
 		}
 		chunkCount++
 
+		count, checkedLogprobs, err := e2ee.CheckChatStreamEvent(data, session)
+		if err != nil {
+			return &attestation.E2EETestResult{Attempted: true, Err: err}
+		}
 		var chunk e2eeSSEChunk
 		unknown, missing, err := jsonstrict.Unmarshal([]byte(data), &chunk)
 		if err != nil {
@@ -634,36 +638,11 @@ func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, versi
 		unknownFields.add(unknown)
 		missingFields.add(missing)
 		for i, choice := range chunk.Choices {
-			if choice.Logprobs != nil {
+			if choice.Logprobs != nil && !checkedLogprobs {
 				unverifiedFields.add([]string{fmt.Sprintf("choices[%d].logprobs", i)})
 			}
 		}
-		if len(chunk.Error) != 0 {
-			return &attestation.E2EETestResult{Attempted: true, Err: errors.New("upstream SSE error event")}
-		}
-		if len(chunk.Choices) == 0 {
-			continue
-		}
-
-		delta := chunk.Choices[0].Delta
-		if delta == nil {
-			continue
-		}
-		fields, ok := delta.(map[string]any)
-		if !ok {
-			return &attestation.E2EETestResult{
-				Attempted: true,
-				Err:       fmt.Errorf("delta in chunk %d is %T, expected map", chunkCount, delta),
-			}
-		}
-
-		for key, val := range fields {
-			c, err := verifyDeltaLeafEncryption(key, val, session)
-			if err != nil {
-				return &attestation.E2EETestResult{Attempted: true, Err: err}
-			}
-			encryptedCount += c
-		}
+		encryptedCount += count
 	}
 	if err := scanner.Err(); err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("read SSE stream: %w", err)}
@@ -683,71 +662,6 @@ func verifyE2EEStreamResponse(resp *http.Response, session e2ee.Decryptor, versi
 	return &attestation.E2EETestResult{
 		Attempted: true,
 		Detail:    fmt.Sprintf("E2EE %s: %d encrypted fields decrypted across %d chunks", version, encryptedCount, chunkCount),
-	}
-}
-
-func verifyDeltaLeafEncryption(path string, val any, session e2ee.Decryptor) (int, error) {
-	requiresEncrypted := session.IsResponseFieldEncrypted(path, chatCompletionsEndpoint)
-	switch v := val.(type) {
-	case string:
-		if v == "" {
-			return 0, nil
-		}
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return 0, fmt.Errorf("field %q: marshal string: %w", path, err)
-		}
-		// Use shared relay helper for encrypted string validation to avoid duplication.
-		_, err = e2ee.DecryptFieldOrSkip(raw, session, requiresEncrypted, path)
-		if err != nil {
-			return 0, err
-		}
-		if requiresEncrypted || session.IsEncryptedChunk(v) {
-			return 1, nil
-		}
-		return 0, nil
-	case map[string]any:
-		if requiresEncrypted {
-			return 0, fmt.Errorf("field %q expected encrypted string but got object", path)
-		}
-		total := 0
-		for key, child := range v {
-			childPath := key
-			if path != "" {
-				childPath = path + "." + key
-			}
-			count, err := verifyDeltaLeafEncryption(childPath, child, session)
-			if err != nil {
-				return 0, err
-			}
-			total += count
-		}
-		return total, nil
-	case []any:
-		if requiresEncrypted {
-			// Allow the content-parts array shape where the encrypted leaf is
-			// path[].text (e.g. content[].text for multimodal messages). The relay
-			// encrypts these leaves rather than the array container, so the verifier
-			// must recurse into the array rather than failing when content is an array.
-			if !session.IsResponseFieldEncrypted(path+"[].text", chatCompletionsEndpoint) {
-				return 0, fmt.Errorf("field %q expected encrypted string but got array", path)
-			}
-		}
-		total := 0
-		pathWithArray := path + "[]"
-		for _, child := range v {
-			count, err := verifyDeltaLeafEncryption(pathWithArray, child, session)
-			if err != nil {
-				return 0, err
-			}
-			total += count
-		}
-		return total, nil
-	default:
-		if requiresEncrypted && v != nil {
-			return 0, fmt.Errorf("field %q expected encrypted string but got %T", path, v)
-		}
-		return 0, nil
 	}
 }
 

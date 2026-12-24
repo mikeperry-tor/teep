@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -168,41 +169,21 @@ func decryptContentField(fields map[string]json.RawMessage, session Decryptor, c
 		return false, nil
 	}
 
-	var parts []json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return false, fmt.Errorf("%s.content: parse array: %w", ctx, err)
-	}
-
-	changed := false
-	for i, partRaw := range parts {
-		if IsJSONNull(partRaw) {
-			continue
+	return checkChatArray(fields, "content", func(raw json.RawMessage, i int) (map[string]json.RawMessage, bool, error) {
+		if !jsonRawStartsWithToken(raw, '{') {
+			return nil, false, fmt.Errorf("%s.content[%d]: expected object, got %s", ctx, i, rawTypeDescription(raw))
 		}
-		if !jsonRawStartsWithToken(partRaw, '{') {
-			return false, fmt.Errorf("%s.content[%d]: expected object, got %s", ctx, i, rawTypeDescription(partRaw))
-		}
-		var part map[string]json.RawMessage
-		if err := json.Unmarshal(partRaw, &part); err != nil {
-			return false, fmt.Errorf("%s.content[%d]: parse object: %w", ctx, i, err)
-		}
-		c, err := decryptMaybeEncryptedStringField(part, "text", session, fmt.Sprintf("%s.content[%d]", ctx, i), EncFieldContentText, endpoint)
+		part, err := chatObject(raw, "text")
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
-		if !c {
-			continue
+		changed, err := decryptMaybeEncryptedStringField(part, "text", session, fmt.Sprintf("%s.content[%d]", ctx, i), EncFieldContentText, endpoint)
+		if err != nil {
+			return nil, false, err
 		}
-		partOut, _ := json.Marshal(part) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-		parts[i] = partOut
-		changed = true
-	}
-
-	if !changed {
-		return false, nil
-	}
-	partsOut, _ := json.Marshal(parts) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	fields["content"] = partsOut
-	return true, nil
+		extra, err := decryptChatExtensions(part, session, "content[]", endpoint, "text", "type")
+		return part, changed || extra, err
+	})
 }
 
 func decryptAudioDataField(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -210,34 +191,50 @@ func decryptAudioDataField(fields map[string]json.RawMessage, session Decryptor,
 	if !ok || IsJSONNull(audioRaw) {
 		return false, nil
 	}
-	var audio map[string]json.RawMessage
-	if err := json.Unmarshal(audioRaw, &audio); err != nil {
-		return false, fmt.Errorf("%s.audio: parse object: %w", ctx, err)
+	audio, err := chatObject(audioRaw, "data")
+	if err != nil {
+		return false, err
 	}
 	c, err := decryptMaybeEncryptedStringField(audio, "data", session, ctx+".audio", EncFieldAudioData, endpoint)
 	if err != nil {
 		return false, err
 	}
-	if !c {
-		return false, nil
+	extra, err := decryptChatExtensions(audio, session, "audio", endpoint, "data")
+	if err != nil || (!c && !extra) {
+		return false, err
 	}
 	audioOut, _ := json.Marshal(audio) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
 	fields["audio"] = audioOut
 	return true, nil
 }
 
-func decryptFunctionObject(obj map[string]json.RawMessage, session Decryptor, ctx, policyBase string, endpoint EndpointType) (bool, error) {
-	changed := false
-	for _, key := range functionObjectFields {
-		c, err := decryptMaybeEncryptedStringField(obj, key, session, ctx, policyBase+"."+key, endpoint)
+// Apply the session policy to extension fields too. Never include a
+// provider-supplied extension name in a diagnostic.
+func decryptChatExtensions(obj map[string]json.RawMessage, session Decryptor, base string, endpoint EndpointType, known ...string) (bool, error) {
+	var checks chatChecks
+	for key, raw := range obj {
+		if slices.Contains(known, key) || IsJSONNull(raw) || !session.IsResponseFieldEncrypted(base+"."+key, endpoint) {
+			continue
+		}
+		plaintext, err := DecryptFieldOrSkip(raw, session, true, "chat extension")
 		if err != nil {
 			return false, err
 		}
-		if c {
-			changed = true
+		if plaintext != nil {
+			obj[key], err = json.Marshal(string(plaintext))
+			checks.record(true, err)
 		}
 	}
-	return changed, nil
+	return checks.changed, checks.err
+}
+
+func decryptFunctionObject(obj map[string]json.RawMessage, session Decryptor, ctx, policyBase string, endpoint EndpointType) (bool, error) {
+	var checks chatChecks
+	checks.record(decryptChatExtensions(obj, session, policyBase, endpoint, functionObjectFields...))
+	for _, key := range functionObjectFields {
+		checks.record(decryptMaybeEncryptedStringField(obj, key, session, ctx, policyBase+"."+key, endpoint))
+	}
+	return checks.changed, checks.err
 }
 
 func decryptToolCallsField(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -245,36 +242,28 @@ func decryptToolCallsField(fields map[string]json.RawMessage, session Decryptor,
 	if !ok || IsJSONNull(raw) {
 		return false, nil
 	}
-	var calls []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &calls); err != nil {
-		return false, fmt.Errorf("%s.tool_calls: parse array: %w", ctx, err)
-	}
-	changed := false
-	for i := range calls {
-		fnRaw, ok := calls[i]["function"]
-		if !ok || IsJSONNull(fnRaw) {
-			continue
-		}
-		var fn map[string]json.RawMessage
-		if err := json.Unmarshal(fnRaw, &fn); err != nil {
-			return false, fmt.Errorf("%s.tool_calls[%d].function: parse object: %w", ctx, i, err)
-		}
-		c, err := decryptFunctionObject(fn, session, fmt.Sprintf("%s.tool_calls[%d].function", ctx, i), "tool_calls[].function", endpoint)
+	return checkChatArray(fields, "tool_calls", func(raw json.RawMessage, _ int) (map[string]json.RawMessage, bool, error) {
+		call, err := chatObject(raw, "function", "id", "index", "type")
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
-		if c {
-			fnOut, _ := json.Marshal(fn) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-			calls[i]["function"] = fnOut
-			changed = true
+		extra, err := decryptChatExtensions(call, session, "tool_calls[]", endpoint, "function", "id", "type", "index")
+		if err != nil {
+			return nil, false, err
 		}
-	}
-	if !changed {
-		return false, nil
-	}
-	callsOut, _ := json.Marshal(calls) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	fields["tool_calls"] = callsOut
-	return true, nil
+		if call["function"] == nil || IsJSONNull(call["function"]) {
+			return call, extra, nil
+		}
+		fn, err := chatObject(call["function"], functionObjectFields...)
+		if err != nil {
+			return nil, false, err
+		}
+		changed, err := decryptFunctionObject(fn, session, ctx+".tool_calls[].function", "tool_calls[].function", endpoint)
+		if err == nil && changed {
+			call["function"], err = json.Marshal(fn)
+		}
+		return call, changed || extra, err
+	})
 }
 
 func decryptFunctionCallField(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
@@ -286,9 +275,9 @@ func decryptFunctionCallField(fields map[string]json.RawMessage, session Decrypt
 		// Deprecated function_call can be a string; keep unchanged.
 		return false, nil
 	}
-	var fc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fc); err != nil {
-		return false, fmt.Errorf("%s.function_call: parse object: %w", ctx, err)
+	fc, err := chatObject(raw, functionObjectFields...)
+	if err != nil {
+		return false, err
 	}
 	changed, err := decryptFunctionObject(fc, session, ctx+".function_call", "function_call", endpoint)
 	if err != nil {
@@ -307,82 +296,44 @@ func decryptChoiceLogprobs(choice map[string]json.RawMessage, session Decryptor,
 	if !ok || IsJSONNull(raw) {
 		return false, nil
 	}
-	if !jsonRawStartsWithToken(raw, '{') {
+	if !jsonRawStartsWithToken(raw, '{') && !anyLogprobsLeafEncrypted(session, endpoint) {
 		return false, nil
 	}
-	var logprobs map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &logprobs); err != nil {
-		return false, fmt.Errorf("%s.logprobs: parse object: %w", ctx, err)
+	logprobs, err := chatObject(raw, "content", "refusal")
+	if err != nil {
+		return false, err
 	}
-	changed := false
+	var checks chatChecks
+	checks.record(decryptChatExtensions(logprobs, session, "logprobs", endpoint, "content", "refusal"))
 	for _, key := range []string{"content", "refusal"} {
-		policyBase := "logprobs." + key + "[]"
-		keyChanged := false
-		entriesRaw, ok := logprobs[key]
-		if !ok || IsJSONNull(entriesRaw) {
-			continue
-		}
-		var entries []map[string]json.RawMessage
-		if err := json.Unmarshal(entriesRaw, &entries); err != nil {
-			return false, fmt.Errorf("%s.logprobs.%s: parse array: %w", ctx, key, err)
-		}
-		for i := range entries {
-			entryChanged, err := decryptLogprobsTokenEntry(entries[i], session, fmt.Sprintf("%s.logprobs.%s[%d]", ctx, key, i), policyBase, endpoint)
-			if err != nil {
-				return false, err
-			}
-			if entryChanged {
-				changed = true
-				keyChanged = true
-			}
-		}
-		if keyChanged {
-			entriesOut, _ := json.Marshal(entries) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-			logprobs[key] = entriesOut
-		}
+		checks.record(decryptLogprobEntries(logprobs, key, session, ctx+".logprobs."+key, "logprobs."+key+"[]", endpoint))
 	}
-	if !changed {
-		return false, nil
+	if checks.err != nil || !checks.changed {
+		return false, checks.err
 	}
-	logprobsOut, _ := json.Marshal(logprobs) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	choice["logprobs"] = logprobsOut
-	return true, nil
+	choice["logprobs"], err = json.Marshal(logprobs)
+	return true, err
 }
 
-func decryptLogprobsTokenEntry(entry map[string]json.RawMessage, session Decryptor, ctx, policyBase string, endpoint EndpointType) (bool, error) {
-	changed := false
-	c, err := decryptMaybeEncryptedStringField(entry, "token", session, ctx, policyBase+".token", endpoint)
-	if err := setChanged(&changed, c, err); err != nil {
-		return false, err
-	}
-	c, err = decryptJSONValueField(entry, "bytes", session, ctx+".bytes", policyBase+".bytes", endpoint)
-	if err := setChanged(&changed, c, err); err != nil {
-		return false, err
-	}
-	topRaw, ok := entry["top_logprobs"]
-	if !ok || IsJSONNull(topRaw) {
-		return changed, nil
-	}
-	var top []map[string]json.RawMessage
-	if err := json.Unmarshal(topRaw, &top); err != nil {
-		return false, fmt.Errorf("%s.top_logprobs: parse array: %w", ctx, err)
-	}
-	topChanged := false
-	for i := range top {
-		c, err := decryptLogprobsTokenEntry(top[i], session, fmt.Sprintf("%s.top_logprobs[%d]", ctx, i), policyBase+".top_logprobs[]", endpoint)
+func decryptLogprobEntries(fields map[string]json.RawMessage, key string, session Decryptor, ctx, policy string, endpoint EndpointType) (bool, error) {
+	return checkChatArray(fields, key, func(raw json.RawMessage, i int) (map[string]json.RawMessage, bool, error) {
+		entry, err := chatObject(raw, "token", "bytes", "top_logprobs")
 		if err != nil {
-			return false, err
+			return nil, false, err
 		}
-		if c {
-			topChanged = true
+		path := fmt.Sprintf("%s[%d]", ctx, i)
+		if strings.HasPrefix(ctx, "delta.") {
+			path = policy
 		}
-	}
-	if topChanged {
-		changed = true
-		topOut, _ := json.Marshal(top) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-		entry["top_logprobs"] = topOut
-	}
-	return changed, nil
+		var checks chatChecks
+		checks.record(decryptChatExtensions(entry, session, policy, endpoint, "token", "bytes", "top_logprobs", "logprob"))
+		checks.record(decryptMaybeEncryptedStringField(entry, "token", session, path, policy+".token", endpoint))
+		checks.record(decryptJSONValueField(entry, "bytes", session, path+".bytes", policy+".bytes", endpoint))
+		if top := entry["top_logprobs"]; top != nil && !IsJSONNull(top) {
+			checks.record(decryptLogprobEntries(entry, "top_logprobs", session, path+".top_logprobs", policy+".top_logprobs[]", endpoint))
+		}
+		return entry, checks.changed, checks.err
+	})
 }
 
 func decryptMaybeEncryptedStringField(obj map[string]json.RawMessage, key string, session Decryptor, ctx, policyPath string, endpoint EndpointType) (bool, error) {
@@ -440,56 +391,39 @@ func refuseEmptyEncryptedValue(raw json.RawMessage, requiresEncrypted bool, ctx 
 }
 
 func decryptChatObject(fields map[string]json.RawMessage, session Decryptor, ctx string, endpoint EndpointType) (bool, error) {
-	changed := false
-	for key := range fields {
-		if IsNonEncryptedField(key) {
-			continue
-		}
-		if key == "content" {
-			c, err := decryptContentField(fields, session, ctx, endpoint)
-			if err != nil {
-				return false, err
+	var checks chatChecks
+	for key, raw := range fields {
+		switch {
+		case key == "role":
+			var role string
+			if json.Unmarshal(raw, &role) != nil {
+				checks.record(false, errors.New("invalid role"))
 			}
-			if c {
-				changed = true
+		case IsNonEncryptedField(key):
+		case key == "content":
+			checks.record(decryptContentField(fields, session, ctx, endpoint))
+		case key == "audio":
+			if session.IsResponseFieldEncrypted(EncFieldAudioData, endpoint) {
+				checks.record(decryptAudioDataField(fields, session, ctx, endpoint))
 			}
-			continue
+		case key == "tool_calls":
+			if session.IsResponseFieldEncrypted(EncFieldToolCallsFuncName, endpoint) || session.IsResponseFieldEncrypted(EncFieldToolCallsFuncArgs, endpoint) {
+				checks.record(decryptToolCallsField(fields, session, ctx, endpoint))
+			}
+		case key == "function_call":
+			if session.IsResponseFieldEncrypted(EncFieldFuncCallName, endpoint) || session.IsResponseFieldEncrypted(EncFieldFuncCallArgs, endpoint) {
+				checks.record(decryptFunctionCallField(fields, session, ctx, endpoint))
+			}
+		case key == "logprobs" && anyLogprobsLeafEncrypted(session, endpoint):
+			checks.record(decryptChoiceLogprobs(fields, session, ctx, endpoint))
+		default:
+			checks.record(decryptMaybeEncryptedStringField(fields, key, session, ctx, key, endpoint))
 		}
-		// audio, tool_calls, and function_call are structured object/array fields
-		// handled by dedicated helpers below.
-		if key == "audio" || key == "tool_calls" || key == "function_call" {
-			continue
-		}
-		c, err := decryptMaybeEncryptedStringField(fields, key, session, ctx, key, endpoint)
-		if err != nil {
-			return false, err
-		}
-		if c {
-			changed = true
-		}
-	}
-	// Each nested field group is selected by its own canonical encrypted leaf path
-	// rather than by a shared stand-in (audio.data). A future provider that encrypts
-	// tool_calls but not audio, or function_call but not tool_calls, is handled correctly.
-	if session.IsResponseFieldEncrypted(EncFieldAudioData, endpoint) {
-		c, err := decryptAudioDataField(fields, session, ctx, endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return false, err
+		if errors.Is(checks.err, ErrDecryptionFailed) {
+			return false, checks.err
 		}
 	}
-	if session.IsResponseFieldEncrypted(EncFieldToolCallsFuncName, endpoint) {
-		c, err := decryptToolCallsField(fields, session, ctx, endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return false, err
-		}
-	}
-	if session.IsResponseFieldEncrypted(EncFieldFuncCallName, endpoint) {
-		c, err := decryptFunctionCallField(fields, session, ctx, endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return false, err
-		}
-	}
-	return changed, nil
+	return checks.changed, checks.err
 }
 
 func jsonRawStartsWithToken(raw json.RawMessage, token byte) bool {
@@ -498,7 +432,7 @@ func jsonRawStartsWithToken(raw json.RawMessage, token byte) bool {
 }
 
 // logprobLeafEncFields lists all logprobs leaf field enc paths that may be
-// encrypted. anyLogprobsLeafEncrypted and decryptLogprobsTokenEntry both depend
+// encrypted. anyLogprobsLeafEncrypted and decryptLogprobEntries both depend
 // on these paths; keeping them in a shared slice ensures coverage stays in sync
 // when new logprob leaves are added.
 var logprobLeafEncFields = []string{
@@ -687,67 +621,52 @@ func decryptStreamEvent(data string, session Decryptor, endpoint EndpointType) (
 }
 
 func decryptOtherSSEChunk(data string, session Decryptor, endpoint EndpointType) (string, error) {
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &full); err != nil {
-		return "", fmt.Errorf("parse SSE chunk JSON: %w", err)
-	}
-
-	if _, failed := full["error"]; failed {
-		return "", errors.New("upstream SSE error event")
-	}
-
-	choicesRaw, ok := full["choices"]
-	if !ok {
-		return data, nil
-	}
-
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return "", fmt.Errorf("parse choices array: %w", err)
-	}
-	if len(choices) == 0 {
-		return data, nil
-	}
-
 	if endpoint == EndpointCompletions {
+		var full map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(data), &full); err != nil {
+			return "", fmt.Errorf("parse SSE chunk JSON: %w", err)
+		}
+
+		if _, failed := full["error"]; failed {
+			return "", errors.New("upstream SSE error event")
+		}
+
+		choicesRaw, ok := full["choices"]
+		if !ok {
+			return data, nil
+		}
+
+		var choices []map[string]json.RawMessage
+		if err := json.Unmarshal(choicesRaw, &choices); err != nil {
+			return "", fmt.Errorf("parse choices array: %w", err)
+		}
+		if len(choices) == 0 {
+			return data, nil
+		}
+
 		return decryptCompletionsChunk(full, choices, session)
 	}
-
-	deltaRaw, ok := choices[0]["delta"]
-	if !ok {
-		return data, nil
-	}
-
-	var delta map[string]json.RawMessage
-	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
-		return "", fmt.Errorf("parse delta object: %w", err)
-	}
-
-	changed, err := decryptChatObject(delta, session, "delta", endpoint)
+	event, err := readChatEvent(data, session, false)
 	if err != nil {
 		return "", err
 	}
-	// Check any encrypted logprobs leaf rather than only content[].token, so that
-	// mixed-policy cases (e.g. only refusal[].token encrypted) are handled correctly.
-	// NearCloud/NearDirect report "logprobs" container as false but encrypt leaves.
-	if anyLogprobsLeafEncrypted(session, endpoint) {
-		c, err := decryptChoiceLogprobs(choices[0], session, "choice[0]", endpoint)
-		if err := setChanged(&changed, c, err); err != nil {
-			return "", err
+	if event.changed {
+		event.choice["delta"], err = json.Marshal(event.delta)
+		if err != nil {
+			return "", errors.New("encode decrypted delta")
 		}
 	}
-	if !changed {
+	if !event.changed && !event.logprobsChanged {
 		return data, nil
 	}
-
-	// Re-serialize delta → choices[0] → choices → full.
-	deltaOut, _ := json.Marshal(delta) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	choices[0]["delta"] = deltaOut
-
-	choicesOut, _ := json.Marshal(choices) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
-	full["choices"] = choicesOut
-
-	out, _ := json.Marshal(full) //nolint:errchkjson // re-marshaling previously-unmarshaled JSON
+	event.full["choices"], err = json.Marshal([]map[string]json.RawMessage{event.choice})
+	if err != nil {
+		return "", errors.New("encode decrypted choice")
+	}
+	out, err := json.Marshal(event.full)
+	if err != nil {
+		return "", errors.New("encode decrypted event")
+	}
 	return string(out), nil
 }
 
@@ -823,7 +742,7 @@ func collectOriginalStringFields(delta map[string]json.RawMessage) map[string]st
 	return result
 }
 
-// decryptSSEChunkContent decrypts all encrypted fields from the first choice's
+// decryptSSEChunkContent decrypts all encrypted fields from the single choice's
 // delta in one SSE JSON chunk and returns them as a map of field name to
 // plaintext string, together with metadata from that same decrypted delta.
 // The endpoint parameter identifies the proxy route kind (currently only EndpointChat is supported).
@@ -835,51 +754,26 @@ func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointTyp
 		}
 		return plaintextChunkContent(full)
 	}
-	var full map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(data), &full); err != nil {
-		return nil, chunkMeta{}, fmt.Errorf("parse SSE chunk JSON: %w", err)
-	}
-
-	if _, failed := full["error"]; failed {
-		return nil, chunkMeta{}, errors.New("upstream SSE error event")
-	}
-
-	choicesRaw, ok := full["choices"]
-	if !ok {
-		return map[string]string{}, chunkMeta{}, nil
-	}
-
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return nil, chunkMeta{}, fmt.Errorf("parse choices array: %w", err)
-	}
-	if len(choices) == 0 {
-		return map[string]string{}, chunkMeta{}, nil
-	}
-
-	var meta chunkMeta
-	if raw, ok := choices[0]["finish_reason"]; ok {
-		if err := json.Unmarshal(raw, &meta.FinishReason); err != nil {
-			return nil, meta, fmt.Errorf("parse finish reason: %w", err)
-		}
-	}
-
-	deltaRaw, ok := choices[0]["delta"]
-	if !ok {
-		return map[string]string{}, meta, nil
-	}
-
-	var delta map[string]json.RawMessage
-	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
-		return nil, chunkMeta{}, fmt.Errorf("parse delta object: %w", err)
-	}
-
-	originalStringFields := collectOriginalStringFields(delta)
-
-	if _, err := decryptChatObject(delta, session, "delta", endpoint); err != nil {
+	event, err := readChatEvent(data, session, true)
+	if err != nil {
 		return nil, chunkMeta{}, err
 	}
-
+	var meta chunkMeta
+	if raw := event.choice["finish_reason"]; raw != nil {
+		if err := json.Unmarshal(raw, &meta.FinishReason); err != nil {
+			return nil, meta, errors.New("parse finish reason")
+		}
+	}
+	if raw := event.choice["logprobs"]; event.logprobsChanged && raw != nil {
+		if err := json.Unmarshal(raw, &meta.Logprobs); err != nil {
+			return nil, meta, errors.New("invalid decrypted logprobs")
+		}
+	}
+	delta := event.delta
+	if delta == nil {
+		return map[string]string{}, meta, nil
+	}
+	originalStringFields := event.original
 	if raw, ok := delta["tool_calls"]; ok {
 		if err := json.Unmarshal(raw, &meta.ToolCalls); err != nil {
 			return nil, meta, fmt.Errorf("parse decrypted tool calls: %w", err)

@@ -23,16 +23,16 @@ type aciChatObject struct {
 	Error   json.RawMessage `json:"error,omitempty"`
 	MAC     json.RawMessage `json:"e2ee_mac,omitempty"`
 	Choices []*struct {
-		Index    json.RawMessage `json:"index,omitempty"`
-		Delta    *aciMessage     `json:"delta,omitempty"`
-		Message  *aciMessage     `json:"message,omitempty"`
-		Text     json.RawMessage `json:"text,omitempty"`
-		Finish   string          `json:"finish_reason,omitempty"`
-		Logprobs json.RawMessage `json:"logprobs,omitempty"`
+		Index    json.RawMessage    `json:"index,omitempty"`
+		Delta    *chatMessageFields `json:"delta,omitempty"`
+		Message  *chatMessageFields `json:"message,omitempty"`
+		Text     json.RawMessage    `json:"text,omitempty"`
+		Finish   string             `json:"finish_reason,omitempty"`
+		Logprobs json.RawMessage    `json:"logprobs,omitempty"`
 	} `json:"choices,omitempty"`
 }
 
-type aciMessage struct {
+type chatMessageFields struct {
 	Role             string          `json:"role,omitempty"`
 	Content          json.RawMessage `json:"content,omitempty"`
 	Reasoning        json.RawMessage `json:"reasoning,omitempty"`
@@ -115,33 +115,35 @@ func (s *ACIv2Session) decodeEvent(raw []byte, stream bool) (*aciEvent, error) {
 	if _, failed := event.fields["error"]; failed {
 		schemaErr = errors.New("upstream SSE error event")
 	}
-	if choices, ok := event.fields["choices"]; ok && IsJSONNull(choices) {
-		return nil, errors.New("invalid null ACI choices")
-	}
-	if schemaErr != nil {
-		// A missing or malformed response ID leaves no authenticated
-		// field path in v2.1. Never use a partial typed envelope.
-		var id string
-		if value := event.fields["id"]; value != nil && json.Unmarshal(value, &id) != nil || s.IsV21() && id == "" {
-			return nil, schemaErr
-		}
-	}
-	// Decrypt against a local copy. The v2.1 tool map is shared, so
-	// decryptV21Chat must also defer its updates until metadata passes.
+	// Stage response identity and field counts until every check passes.
 	next := *s
-	if s.IsV21() {
-		if err := next.decryptV21Chat(event.fields, schemaErr); err != nil {
-			return nil, fmt.Errorf("E2EE v2.1: %w", err)
-		}
-	} else if err := next.DecryptChunk(event.fields); err != nil {
+	if err := next.decryptChatFields(event.fields, schemaErr); err != nil {
 		return nil, err
-	}
-	if schemaErr != nil {
-		return nil, schemaErr
 	}
 	s.responseID, s.decrypted = next.responseID, next.decrypted
 	if s.responseID != nil {
 		event.metadata.ID = *s.responseID
 	}
 	return &event, nil
+}
+
+// A malformed choice does not prevent checking the response identity
+// or a signed non-chat payload. Preserve the schema failure until all
+// independent encryption checks have run.
+func (s *ACIv2Session) decryptChatFields(fields map[string]json.RawMessage, schemaErr error) error {
+	choice, _, err := singleChatChoice(fields["choices"], s.IsV21())
+	if errors.Is(err, ErrDecryptionFailed) {
+		return err
+	}
+	if err != nil {
+		schemaErr = err
+	}
+	if s.IsV21() {
+		if err := s.decryptV21Chat(fields, choice, schemaErr); err != nil {
+			return fmt.Errorf("E2EE v2.1: %w", err)
+		}
+	} else if err := s.decryptV2Chat(fields, choice, schemaErr); err != nil {
+		return err
+	}
+	return schemaErr
 }

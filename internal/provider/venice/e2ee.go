@@ -26,6 +26,9 @@ func (v *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endp
 		return e2ee.EncryptResult{}, fmt.Errorf("venice E2EE: endpoint %q: %w", endpoint, e2ee.ErrEndpointNotCovered)
 	}
 
+	if err := e2ee.CheckSingleChatRequest(body); err != nil {
+		return e2ee.EncryptResult{}, err
+	}
 	session, err := e2ee.NewVeniceSession()
 	if err != nil {
 		return e2ee.EncryptResult{}, fmt.Errorf("create venice E2EE session: %w", err)

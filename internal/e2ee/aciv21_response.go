@@ -69,14 +69,7 @@ func (s *ACIv2Session) verifyV21MAC(full map[string]json.RawMessage) bool {
 	return subtle.ConstantTimeCompare(expected, []byte(tag)) == 1
 }
 
-func (s *ACIv2Session) decryptV21Chat(full map[string]json.RawMessage, schemaErr error) error {
-	var id string
-	if json.Unmarshal(full["id"], &id) != nil || id == "" {
-		return fmt.Errorf("%w: missing chat response id", ErrDecryptionFailed)
-	}
-	if s.responseID != nil && *s.responseID != id {
-		return fmt.Errorf("%w: changed stream response id", ErrDecryptionFailed)
-	}
+func (s *ACIv2Session) decryptV21Chat(full, choice map[string]json.RawMessage, schemaErr error) error {
 	// The only supported endpoint is chat. Do not pass through embedding
 	// data as a chat response, even if it has a valid MAC.
 	if raw, ok := full["data"]; ok {
@@ -85,20 +78,17 @@ func (s *ACIv2Session) decryptV21Chat(full map[string]json.RawMessage, schemaErr
 			return fmt.Errorf("%w: unexpected chat response data", ErrDecryptionFailed)
 		}
 	}
-	var choices []json.RawMessage
-	if raw, ok := full["choices"]; ok {
-		if json.Unmarshal(raw, &choices) != nil || choices == nil {
-			return errors.New("invalid choices array")
+	var id string
+	if json.Unmarshal(full["id"], &id) != nil || id == "" {
+		if schemaErr != nil {
+			return schemaErr
 		}
-		if len(choices) > 1 {
-			return fmt.Errorf("%w: invalid chat choices", ErrDecryptionFailed)
-		}
+		return fmt.Errorf("%w: missing chat response id", ErrDecryptionFailed)
 	}
-	if len(choices) > 0 {
-		var choice map[string]json.RawMessage
-		if json.Unmarshal(choices[0], &choice) != nil || choice == nil {
-			return errors.New("invalid choice")
-		}
+	if s.responseID != nil && *s.responseID != id {
+		return fmt.Errorf("%w: changed stream response id", ErrDecryptionFailed)
+	}
+	if choice != nil {
 		index := ACIv21Index(choice["index"], 0)
 		if s.v21.choiceIndex != nil && *s.v21.choiceIndex != index {
 			return fmt.Errorf("%w: changed stream choice index", ErrDecryptionFailed)

@@ -79,7 +79,8 @@ Re-attestation cannot repair an ordinary response schema error. NEAR
 non-streaming SSE reassembly decrypts each delta once and uses that same
 result for content and tool-call metadata.
 
-A schema error in ACI chat metadata cannot suppress a v2.1 MAC check
+A malformed choice cannot hide a changed ACI response ID or a signed
+non-chat payload. A schema error in ACI chat metadata cannot suppress a v2.1 MAC check
 on an unambiguous JSON object. When the response identity and field
 path are available, teep checks protected fields even if the token count
 is invalid. An encryption failure takes priority over an independent

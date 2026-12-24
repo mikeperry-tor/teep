@@ -310,3 +310,77 @@ func TestACIv21ConflictingEnvelope(t *testing.T) {
 		}
 	}
 }
+
+func TestACIv2SingleChoiceAcrossEvents(t *testing.T) {
+	g := newACIv2Gateway(t)
+	for _, tc := range []struct{ name, last string }{
+		{"other index", `{"id":"r","choices":[{"index":1,"delta":{"content":"CIPHER"}}]}`},
+		{"finish", `{"id":"r","choices":[{"index":1,"finish_reason":"stop"}]}`},
+		{"bad last", `{"id":"r","choices":[{"delta":{"content":"clear"}},7]}`},
+		{"bad first", `{"id":"r","choices":[7,{"delta":{"content":"clear"}}]}`},
+		{"bad id", `{"id":7,"choices":[{},7]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []string{"stream", "buffer", "probe"} {
+				s := g.session()
+				first := fmt.Sprintf(`{"id":"r","choices":[{"delta":{"content":%q}}]}`, g.encryptResponse(s, "r", "choices.0.delta.content", "first"))
+				last := strings.Replace(tc.last, "CIPHER", g.encryptResponse(s, "r", "choices.1.delta.content", "second"), 1)
+				input := strings.NewReader("data: " + first + "\n\ndata: " + last + "\n\ndata: [DONE]\n\n")
+				var err error
+				switch mode {
+				case "stream":
+					rec := httptest.NewRecorder()
+					_, err = RelayStream(t.Context(), rec, input, s, EndpointChat)
+					if out := rec.Body.String(); !strings.Contains(out, "first") || strings.Contains(out, "second") || strings.Contains(out, "clear") {
+						t.Error("incorrect event delivery")
+					}
+				case "buffer":
+					var out []byte
+					out, _, err = ReassembleNonStream(input, s, EndpointChat)
+					if out != nil {
+						t.Error("released failed response")
+					}
+				case "probe":
+					if _, err = DecryptSSEChunk(first, s, EndpointChat); err != nil {
+						t.Fatal(err)
+					}
+					_, err = DecryptSSEChunk(last, s, EndpointChat)
+				}
+				if !errors.Is(err, ErrDecryptionFailed) || s.DecryptedFields() != 1 {
+					t.Errorf("%s accepted or misclassified second event: %v", mode, err)
+				}
+			}
+		})
+	}
+}
+
+func TestACIChoiceSchemaAndResponseID(t *testing.T) {
+	for _, v21 := range []bool{false, true} {
+		s := newACIv2Gateway(t).session()
+		if v21 {
+			s = vectorSessionV21(t, true)
+		}
+		check := func(raw string) error {
+			if v21 {
+				raw = string(signedV21Object(t, s, raw))
+			}
+			_, err := DecryptSSEChunk(raw, s, EndpointChat)
+			return err
+		}
+		if err := check(`{"id":"r","choices":[{}]}`); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			raw    string
+			crypto bool
+		}{
+			{`{"id":"r","choices":[7]}`, false},
+			{`{"id":"other","choices":[7]}`, true},
+			{`{"id":"r","choices":[7],"data":[{}]}`, v21},
+		} {
+			if err := check(tc.raw); err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto || s.responseID == nil || *s.responseID != "r" {
+				t.Errorf("v2.1=%t misclassified %s: %v", v21, tc.raw, err)
+			}
+		}
+	}
+}

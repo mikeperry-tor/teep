@@ -91,6 +91,27 @@ when its value is empty or cannot be decoded. Text inside a quoted
 value does not declare a parameter. Multiple files can use the same
 file field name.
 
+### Encrypted chat choices
+
+For Venice, NearCloud and NearDirect encrypted chat, omit `n` or set
+it to the integer `1`. Teep rejects other values before attestation.
+The proxy and standalone probe accept at most one choice per event.
+The choice index must be zero or omitted. A usage event can carry an
+empty choice list. Teep rejects an extra choice or a different index
+before releasing that event. A buffered response fails as a whole.
+ACI v2 uses the same response rule, including on finish events.
+ACI v2.1 authenticates the index and requires it to stay constant.
+Teep counts choices before decoding individual entries. An invalid
+entry cannot hide an extra choice and prevent invalidation.
+This restriction does not apply to text completions or image generation.
+
+The relay and the standalone probe check the same event before
+delivery or confirmation. Teep requires exact names for protected
+fields, including nested tool arguments and NEAR log probability
+tokens and bytes. An independent metadata error cannot excuse a
+cleartext protected field. The probe counts only decrypted delta
+fields from accepted events. Venice leaves log probabilities unverified.
+
 ### Response checks
 
 In `/events`, each entry in `models` can include `exchange_checks`.

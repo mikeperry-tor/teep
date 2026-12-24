@@ -242,48 +242,7 @@ func (s *ACIv2Session) DecryptChunk(full map[string]json.RawMessage) error {
 	if s.IsV21() {
 		return fmt.Errorf("%w: E2EE v2.1 requires a response MAC", ErrDecryptionFailed)
 	}
-	responseID := ""
-	if raw, ok := full["id"]; ok && !IsJSONNull(raw) {
-		if err := json.Unmarshal(raw, &responseID); err != nil {
-			return fmt.Errorf("%w: E2EE v2 response id is not a string", ErrDecryptionFailed)
-		}
-	}
-	if s.responseID != nil && full["id"] != nil && *s.responseID != responseID {
-		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
-	}
-	choicesRaw, ok := full["choices"]
-	if !ok || IsJSONNull(choicesRaw) {
-		return nil
-	}
-	var choices []map[string]json.RawMessage
-	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return errors.New("invalid ACI choices array")
-	}
-	if len(choices) == 0 {
-		return nil
-	}
-	// teep sends n=1; the reassembled response reads only one choice.
-	if len(choices) > 1 {
-		return fmt.Errorf("%w: E2EE v2 chunk carries %d choices, want 1", ErrDecryptionFailed, len(choices))
-	}
-	if s.responseID != nil && full["id"] == nil && *s.responseID != "" {
-		return fmt.Errorf("%w: E2EE v2 stream response id missing", ErrDecryptionFailed)
-	}
-	before := s.decrypted
-	if err := s.decryptChoice(choices[0], 0, responseID); err != nil {
-		s.decrypted = before
-		return err
-	}
-	out, err := json.Marshal(choices)
-	if err != nil {
-		s.decrypted = before
-		return fmt.Errorf("marshal decrypted choices: %w", err)
-	}
-	if s.responseID == nil {
-		s.responseID = &responseID
-	}
-	full["choices"] = out
-	return nil
+	return s.decryptChatFields(full, nil)
 }
 
 // isEmptyJSONValue reports whether raw is "", [] or {}: a value that carries
@@ -359,22 +318,45 @@ func (s *ACIv2Session) decryptResponseField(ciphertextHex, responseID, field str
 	return openACIv2(ciphertextHex, s.privateKey, aad)
 }
 
-// decryptChoice decrypts the delta of one streaming choice. The field path
-// index is the choice's "index" member when present and its array position
-// otherwise (spec §5).
-func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, pos int, responseID string) error {
+func (s *ACIv2Session) decryptV2Chat(full, choice map[string]json.RawMessage, schemaErr error) error {
+	responseID := ""
+	if raw, ok := full["id"]; ok && !IsJSONNull(raw) {
+		if err := json.Unmarshal(raw, &responseID); err != nil {
+			if schemaErr != nil {
+				return schemaErr
+			}
+			return fmt.Errorf("%w: E2EE v2 response id is not a string", ErrDecryptionFailed)
+		}
+	}
+	if s.responseID != nil && full["id"] != nil && *s.responseID != responseID {
+		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
+	}
 	if choice == nil {
-		return errors.New("invalid ACI choice")
+		return nil
 	}
-	index := pos
-	if raw, ok := choice["index"]; ok {
-		if IsJSONNull(raw) {
-			return fmt.Errorf("%w: choices.%d.index is null", ErrDecryptionFailed, pos)
-		}
-		if err := json.Unmarshal(raw, &index); err != nil || index < 0 {
-			return fmt.Errorf("%w: choices.%d.index is not a non-negative integer", ErrDecryptionFailed, pos)
-		}
+	if s.responseID != nil && full["id"] == nil && *s.responseID != "" {
+		return fmt.Errorf("%w: E2EE v2 stream response id missing", ErrDecryptionFailed)
 	}
+	before := s.decrypted
+	if err := s.decryptChoice(choice, responseID); err != nil {
+		s.decrypted = before
+		return err
+	}
+	out, err := json.Marshal([]map[string]json.RawMessage{choice})
+	if err != nil {
+		s.decrypted = before
+		return fmt.Errorf("marshal decrypted choices: %w", err)
+	}
+	if s.responseID == nil {
+		s.responseID = &responseID
+	}
+	full["choices"] = out
+	return nil
+}
+
+// The only accepted v2 field path uses choice zero.
+func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, responseID string) error {
+	const index = 0
 	for _, key := range []string{"message", "text", "logprobs"} {
 		if raw, ok := choice[key]; ok && !IsJSONNull(raw) {
 			return fmt.Errorf("%w: choices.%d.%s is not encrypted by E2EE v2", ErrDecryptionFailed, index, key)

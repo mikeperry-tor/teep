@@ -37,7 +37,7 @@ type fullFieldVeniceSession struct {
 func (s *fullFieldVeniceSession) IsResponseFieldEncrypted(fieldPath string, endpoint EndpointType) bool {
 	// Simulate full-field mode: encrypt everything except metadata
 	switch fieldPath {
-	case "role", "finish_reason", "index", "object", "created", "id", "system_fingerprint":
+	case "content[].image_url", "role", "finish_reason", "index", "object", "created", "id", "system_fingerprint":
 		return false
 	default:
 		return true
@@ -1228,7 +1228,7 @@ func TestDecryptChoiceLogprobs_DoesNotRewriteUntouchedBranch(t *testing.T) {
 	choice := map[string]json.RawMessage{
 		// content contains duplicate keys. If this branch is unnecessarily re-marshaled,
 		// duplicate keys collapse and this exact token sequence disappears.
-		"logprobs": json.RawMessage(`{"content":[{"dup":1,"dup":2}],"refusal":[{"token":"` + encRefusalToken + `"}]}`),
+		"logprobs": json.RawMessage(`{"content":[{"logprob":1,"logprob":2}],"refusal":[{"token":"` + encRefusalToken + `"}]}`),
 	}
 
 	changed, err := decryptChoiceLogprobs(choice, session, "choice[0]", EndpointChat)
@@ -1245,7 +1245,7 @@ func TestDecryptChoiceLogprobs_DoesNotRewriteUntouchedBranch(t *testing.T) {
 	}
 
 	contentRaw := string(logprobs["content"])
-	if !strings.Contains(contentRaw, `"dup":1,"dup":2`) {
+	if !strings.Contains(contentRaw, `"logprob":1,"logprob":2`) {
 		t.Fatalf("content branch was rewritten unexpectedly: %s", contentRaw)
 	}
 
@@ -3847,5 +3847,118 @@ func TestRelayReassembledNonStreamCancellationProgress(t *testing.T) {
 				t.Fatalf("incorrect reassembly progress: %+v", stats)
 			}
 		})
+	}
+}
+
+func TestSingleEncryptedChatChoice(t *testing.T) {
+	s := testVeniceSession(t)
+	defer s.Zero()
+	first := fmt.Sprintf(`{"index":0,"delta":{"content":%q}}`, encryptForClient(t, "valid", s))
+	for _, body := range []string{
+		`{"choices":[` + first + `,{"index":1,"delta":{"content":"clear"}}]}`,
+		`{"choices":[{"index":1,"delta":{"role":"assistant"}}]}`,
+		`{"choices":[{"index":null}]}`,
+		`{"choices":[{"Index":0}]}`,
+		`{"choices":[{"index":1,"index":0}]}`,
+		`{"choices":[{"message":{"content":"clear"}}]}`,
+		`{"choices":[{"text":"clear"}]}`,
+		`{"choices":[{"Delta":{"content":"clear"}}]}`,
+		`{"choices":[{"delta":{"Content":"clear"}}]}`,
+		`{"Choices":[` + first + `]}`, `{"choices":null}`, `{"choices":[null]}`,
+	} {
+		input := "data: " + body + "\n\ndata: [DONE]\n\n"
+		rec := httptest.NewRecorder()
+		stats, err := RelayStream(t.Context(), rec, strings.NewReader(input), s, EndpointChat)
+		if err == nil || stats.Chunks != 0 || strings.Contains(rec.Body.String(), "clear") || strings.Contains(rec.Body.String(), "valid") {
+			t.Error("invalid choice reached stream")
+		}
+		if out, stats, err := ReassembleNonStream(strings.NewReader(input), s, EndpointChat); err == nil || out != nil || stats.Chunks != 0 {
+			t.Error("invalid choice reached reassembly")
+		}
+	}
+	if s.DecryptedFields() != 0 {
+		t.Error("invalid choice confirmed encryption")
+	}
+	input := "data: " + `{"choices":[` + first + `],"usage":null}` + "\n\ndata: " + `{"choices":[],"usage":{"completion_tokens":1}}` + "\n\ndata: [DONE]\n\n"
+	if out, _, err := ReassembleNonStream(strings.NewReader(input), s, EndpointChat); err != nil || !strings.Contains(string(out), "valid") {
+		t.Errorf("valid choice: %v", err)
+	}
+}
+
+func TestSingleEncryptedChatNear(t *testing.T) {
+	pub, _ := ed25519KeyPairHex(t)
+	key := testNearModelKey(t, pub)
+	for _, n := range []string{"2", "null", "1.0", "0"} {
+		out, s, err := EncryptChatMessagesNearCloud([]byte(`{"messages":[],"n":`+n+`}`), key)
+		if s != nil {
+			s.Zero()
+		}
+		if err == nil || s != nil || out != nil {
+			t.Error("accepted unsupported n")
+		}
+	}
+	s := testNearCloudSessionForRegression(t)
+	defer s.Zero()
+	for _, bad := range []string{`{"choices":[{},{}]}`, `{"choices":[{"logprobs":{"content":[{"token":"clear"}]}}]}`} {
+		if out, err := DecryptSSEChunk(bad, s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || out != "" {
+			t.Errorf("stream returned unchecked choice: %v", err)
+		}
+		if out, _, err := ReassembleNonStream(strings.NewReader("data: "+bad+"\n\ndata: [DONE]\n\n"), s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || out != nil {
+			t.Errorf("buffered unchecked choice: %v", err)
+		}
+	}
+}
+
+func TestEncryptedChatIndependentFields(t *testing.T) {
+	for _, tc := range []struct {
+		choice string
+		crypto bool
+	}{
+		{`"logprobs":{"content":[{"Token":"clear"}]}`, true},
+		{`"logprobſ":{"content":[{"toKen":"clear"}]}`, true},
+		{`"logprobs":{"content":[{"toKen":"clear"}]}`, true},
+		{`"logprobs":{"content":[{"top_logprobs":[{"Bytes":"clear"}]}]}`, true},
+		{`"logprobs":{"content":[7,{"token":"clear"}]}`, true},
+		{`"logprobs":{"content":[null]}`, false},
+		{`"logprobs":7`, false},
+		{`"delta":{"tool_calls":[{"function":{"Arguments":"clear"}}]}`, true},
+		{`"delta":{"content":[{"Text":"clear"}]}`, true},
+		{`"delta":{"content":"clear"},"logprobs":{"content":7}`, true},
+		{`"delta":{"content":"clear"},"finish_reason":7`, true},
+		{`"delta":{"content":"clear","role":7}`, true},
+		{`"delta":{"tool_calls":[7,{"function":{"arguments":"clear"}}]}`, true},
+		{`"delta":{"content":[7,{"text":"clear"}]}`, true},
+		{`"delta":{"audio":7,"content":"clear"}`, true},
+	} {
+		s := testNearCloudSessionForRegression(t)
+		stream := "data: " + `{"choices":[{` + tc.choice + `}]}` + "\n\ndata: [DONE]\n\n"
+		rec := httptest.NewRecorder()
+		stats, err := RelayStream(t.Context(), rec, strings.NewReader(stream), s, EndpointChat)
+		if stats.Chunks != 0 || err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto || strings.Contains(rec.Body.String(), "clear") {
+			t.Errorf("stream %s: %v", tc.choice, err)
+		}
+		if out, _, err := ReassembleNonStream(strings.NewReader(stream), s, EndpointChat); out != nil || err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto {
+			t.Errorf("buffered %s: %v", tc.choice, err)
+		}
+	}
+}
+
+func TestEncryptedChatIndependentFieldsWithCiphertext(t *testing.T) {
+	stream, session := reassemblyEncryptedStream(t, 3, false)
+	event, _, _ := strings.Cut(strings.TrimPrefix(stream, "data: "), "\n")
+	for _, extra := range []string{"", `,"tool_calls":[{"function":{"extension":"clear"}}]`, `,"audio":{"transcript":"clear"}`, `,"logprobs":{"content":[{"Token":"clear"}]}`} {
+		data := strings.Replace(event, `}}]}`, extra+`}}]}`, 1)
+		n, _, err := CheckChatStreamEvent(data, session)
+		out, streamErr := DecryptSSEChunk(data, session, EndpointChat)
+		body, _, bufferedErr := ReassembleNonStream(strings.NewReader(strings.Replace(stream, event, data, 1)), session, EndpointChat)
+		if extra == "" {
+			if n != 1 || err != nil || streamErr != nil || bufferedErr != nil || !strings.Contains(out, "xxx") || !bytes.Contains(body, []byte("xxx")) {
+				t.Fatal("valid encrypted content failed")
+			}
+			continue
+		}
+		if n != 0 || out != "" || body != nil || !errors.Is(err, ErrDecryptionFailed) || !errors.Is(streamErr, ErrDecryptionFailed) || !errors.Is(bufferedErr, ErrDecryptionFailed) {
+			t.Errorf("accepted mixed event %s", extra)
+		}
 	}
 }

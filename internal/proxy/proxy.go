@@ -1729,9 +1729,14 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 	return s.requireAPIKey(s.endpointHandler(ep, nil))
 }
 
-// Validate the original canonical ACI request before model rewriting
+// Validate the original encrypted chat request before model rewriting
 // can collapse duplicate members or replace invalid Unicode.
 func (ep *endpointConfig) normalizeModel(prov *provider.Provider, contentType string, body []byte, model string) ([]byte, error) {
+	if prov.E2EE && ep.endpointType == e2ee.EndpointChat && (prov.AuthorizationKey == provider.AuthorizationKeyNearModel || prov.E2EETest == provider.E2EETestVenice) {
+		if err := e2ee.CheckSingleChatRequest(body); err != nil {
+			return nil, newRequestNormalizationError(err)
+		}
+	}
 	if prov.ACISessions && prov.E2EE && ep.endpointType == e2ee.EndpointChat {
 		if err := e2ee.ValidateACIJSON(body); err != nil {
 			return nil, newRequestNormalizationError(errors.New("invalid ACI chat request"))

@@ -363,6 +363,9 @@ func IsEncryptedChunkXChaCha20(s string) bool {
 // name/description/parameters, tool_choice.function.name,
 // function_call.name (object form only). Other fields are preserved unchanged.
 func EncryptChatMessagesNearCloud(body []byte, modelKey NearModelKey) ([]byte, *NearCloudSession, error) {
+	if err := CheckSingleChatRequest(body); err != nil {
+		return nil, nil, err
+	}
 	session, err := NewNearCloudSession()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create NearCloud E2EE session: %w", err)
