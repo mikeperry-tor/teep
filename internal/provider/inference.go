@@ -59,8 +59,14 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 		if err != nil {
 			return nil, e2ee.EncryptResult{}, err
 		}
+	} else if prov.ACISessions {
+		digest, err := aci.ForwardedRequestHash(input.Body)
+		if err != nil {
+			return nil, e2ee.EncryptResult{}, err
+		}
+		encrypted.ACIForwardedHash = digest
 	}
-	req, err := prepareInferenceRequest(ctx, prov, route, input, encrypted)
+	req, err := prepareInferenceRequest(ctx, prov, route, input, &encrypted)
 	if err != nil {
 		e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 		return nil, e2ee.EncryptResult{}, err
@@ -68,7 +74,7 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 	return req, encrypted, nil
 }
 
-func prepareInferenceRequest(ctx context.Context, prov *Provider, route ResolvedRoute, input *InferenceInput, encrypted e2ee.EncryptResult) (*http.Request, error) {
+func prepareInferenceRequest(ctx context.Context, prov *Provider, route ResolvedRoute, input *InferenceInput, encrypted *e2ee.EncryptResult) (*http.Request, error) {
 	var body io.Reader = bytes.NewReader(encrypted.Body)
 	if encrypted.BodyReader != nil {
 		body = encrypted.BodyReader
@@ -93,7 +99,7 @@ func prepareInferenceRequest(ctx context.Context, prov *Provider, route Resolved
 // request that the session recorded; for a request without encryption, the
 // wire body, which the gateway hashes as received. It returns nil when teep
 // cannot reproduce the gateway's form, or for another encryption protocol.
-func ReceiptRequestHash(encrypted e2ee.EncryptResult) *[32]byte {
+func ReceiptRequestHash(encrypted *e2ee.EncryptResult) *[32]byte {
 	if s, ok := encrypted.Session.(*e2ee.ACIv2Session); ok {
 		return s.RestoredRequestHash()
 	}
@@ -116,7 +122,7 @@ func encryptInference(prov *Provider, input *InferenceInput) (e2ee.EncryptResult
 		}
 		return encryptor.EncryptRequestWithModelKey(input.Body, input.ModelKey, input.Endpoint)
 	}
-	return prov.Encryptor.EncryptRequest(input.Body, &attestation.RawAttestation{SigningKey: input.SigningKey, BackendFormat: input.BackendFormat}, input.Endpoint)
+	return prov.Encryptor.EncryptRequest(input.Body, &attestation.RawAttestation{SigningKey: input.SigningKey, BackendFormat: input.BackendFormat, ACICanonicalReport: prov.ACISessions}, input.Endpoint)
 }
 
 // SetEHBPHeaders sets EHBP headers on the upstream request.

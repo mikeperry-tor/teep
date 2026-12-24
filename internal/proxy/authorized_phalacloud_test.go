@@ -43,9 +43,10 @@ type phalaCase struct {
 	// receipt changes the receipt that the gateway signs; noReceiptID
 	// leaves out X-Receipt-Id, and receiptMissing answers HTTP 404 on
 	// every receipt GET.
-	receipt        func(*aciv2test.Receipt)
-	noReceiptID    bool
-	receiptMissing bool
+	receipt               func(*aciv2test.Receipt)
+	enforceTransformation bool
+	noReceiptID           bool
+	receiptMissing        bool
 	// resetAfterDone sends the whole stream, [DONE] included, and then
 	// resets the HTTP/2 stream instead of ending it. resetAfterFirst
 	// resets it after the first content chunk; the receipt still covers
@@ -151,6 +152,12 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "receipt ID mismatch", served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" }, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served", served: testKeysetA, receiptMissing: true, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served, non-stream", served: testKeysetA, plain: true, receiptMissing: true, wantErr: true},
+			{name: "unverified rewrite allowed", served: testKeysetA, plain: true, wantRelayed: true},
+			{name: "unverified rewrite enforced", served: testKeysetA, plain: true, enforceTransformation: true, wantErr: true},
+			{name: "unverified rewrite enforced stream", served: testKeysetA, enforceTransformation: true, wantErr: true, wantRelayed: true, ended: true},
+			{name: "only pin removed", served: testKeysetA, plain: true, enforceTransformation: true, wantRelayed: true, receipt: func(r *aciv2test.Receipt) {
+				r.Forwarded = []byte(`{"messages":[{"content":"test","role":"user"}],"model":"model","stream":true}`)
+			}},
 			{name: "empty forwarded body", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.Forwarded = []byte{} }, wantErr: true, ended: true},
 			{name: "missing forwarding", wantReceiptGET: true, served: testKeysetA, plain: true, receipt: func(r *aciv2test.Receipt) { r.OmitForwarded = true }, wantErr: true, ended: true},
 			{name: "wrong upstream model", wantReceiptGET: true, served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.UpstreamModel = "other" }, wantErr: true, wantRelayed: true, ended: true},
@@ -594,7 +601,7 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.ReceiptPublicKeyHex()}},
 		ACIKeysetNotAfter: authorizedSessionExpires + 3600,
 		TLSAuthority:      route.Authority(), TLSKeyFP: hex.EncodeToString(fingerprint[:]),
-		Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}},
+		Factors: []attestation.FactorResult{{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: tc.enforceTransformation}, {Name: attestation.FactorTEEReportData, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip}},
 	}
 	candidate, err := newAuthorization(key, report, gw.PubKeyHex(), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {

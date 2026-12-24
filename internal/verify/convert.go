@@ -27,6 +27,7 @@ func outcomeFromE2EEResult(r *attestation.E2EETestResult) *capture.E2EEOutcome {
 	o.NoReceiptCheck = r.NoReceiptCheck
 	if r.Receipt != nil {
 		o.Receipt = &capture.ReceiptOutcome{Detail: r.Receipt.Detail, UnknownCount: r.Receipt.UnknownCount}
+		o.Receipt.TransformationFailed = !r.Receipt.TransformationVerified
 		if r.Receipt.Err != nil {
 			o.Receipt.Failed = true
 			o.Receipt.ErrMsg = r.Receipt.Err.Error()
@@ -60,6 +61,7 @@ func e2eeResultFromOutcome(o *capture.E2EEOutcome) *attestation.E2EETestResult {
 	if o.NoReceiptCheck != "" {
 		r.NoReceiptCheck = "not checked"
 	}
+	r.RecordedTransformationFailure = o.Receipt != nil && o.Receipt.TransformationFailed
 	switch {
 	case o.Receipt != nil && o.Receipt.Failed:
 		// A recorded failure stays a failure: the replay must not unblock

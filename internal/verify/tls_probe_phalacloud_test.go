@@ -19,6 +19,7 @@ import (
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/e2ee/aciv2test"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/tlsct"
@@ -243,7 +244,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			if !strings.Contains(got.e2ee.Detail, "E2EE v2 secp256k1: 2 encrypted fields") {
 				t.Errorf("detail = %q", got.e2ee.Detail)
 			}
-			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.Detail != "receipt verified, including the request hash" {
+			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.TransformationVerified || r.Detail != "receipt verified, including the request hash" {
 				t.Errorf("receipt = %+v", r)
 			}
 			entries := capture.entries()
@@ -258,6 +259,14 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 					t.Error("the API key was recorded")
 				}
 			}
+		})
+
+		t.Run("pin removal", func(t *testing.T) {
+			gw.configure(func(p *probeGateway) {
+				p.receipt = func(r *aciv2test.Receipt) { removeProbePin(t, r) }
+			})
+			got, _, err := probe(t, attested)
+			checkProbePinRemoval(t, got, err)
 		})
 
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
@@ -471,5 +480,32 @@ func checkSessionsRefused(t *testing.T, got *standaloneProbe, retry bool, err er
 	}
 	if _, ok := errors.AsType[*standaloneKeyRejectionError](err); !ok {
 		t.Errorf("err %T does not make the probe verify again", err)
+	}
+}
+
+func removeProbePin(t *testing.T, r *aciv2test.Receipt) {
+	t.Helper()
+	if err := jsonstrict.ValidateUniqueFields(r.Request); err != nil {
+		t.Error(err)
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(r.Request, &fields); err != nil {
+		t.Error(err)
+		return
+	}
+	delete(fields, "provider")
+	b, err := json.Marshal(fields)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	r.Forwarded = b
+}
+
+func checkProbePinRemoval(t *testing.T, got *standaloneProbe, err error) {
+	t.Helper()
+	if err != nil || got == nil || got.e2ee == nil || got.e2ee.Receipt == nil || !got.e2ee.Receipt.TransformationVerified {
+		t.Error("pin removal did not verify")
 	}
 }

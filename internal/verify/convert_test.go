@@ -190,3 +190,16 @@ func TestReceiptReplayPrivacy(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayTransformation(t *testing.T) {
+	for _, verified := range []bool{false, true} {
+		live := &attestation.E2EETestResult{Attempted: true, Receipt: &attestation.ACIReceiptResult{TransformationVerified: verified}}
+		r := e2eeResultFromOutcome(outcomeFromE2EEResult(live))
+		report := &attestation.VerificationReport{Factors: []attestation.FactorResult{{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: true}}}
+		report.MarkACIReceipt(r, "")
+		f := report.Factors[0]
+		if verified && (f.Status != attestation.Skip || !f.Deferred) || !verified && (f.Status != attestation.Fail || !report.Blocked()) {
+			t.Errorf("recorded pass=%v, replay %+v", verified, f)
+		}
+	}
+}

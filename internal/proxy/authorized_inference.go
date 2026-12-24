@@ -315,7 +315,7 @@ func (s *Server) prepareAuthorizedRequest(ctx context.Context, input *authorized
 	if err != nil {
 		return nil, err
 	}
-	return &upstreamResult{Request: req, Session: encrypted.Session, Meta: encrypted.Chutes, EHBP: encrypted.EHBP, RequestHash: provider.ReceiptRequestHash(encrypted)}, nil
+	return &upstreamResult{Request: req, Session: encrypted.Session, Meta: encrypted.Chutes, EHBP: encrypted.EHBP, RequestHash: provider.ReceiptRequestHash(&encrypted), ForwardedHash: encrypted.ACIForwardedHash}, nil
 }
 
 // confirmE2EE records a successful E2EE round trip in the report and the

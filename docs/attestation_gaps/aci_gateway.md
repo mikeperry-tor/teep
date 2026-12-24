@@ -162,7 +162,7 @@ The [Phala Cloud receipt](../../internal/provider/aci/testdata/receipt.json)
 from the [10 December 2026 exchange](../../internal/provider/aci/receipt_test.go)
 signs three different body hashes for `request.received`,
 `middleware.forwarded` and `request.forwarded`. It omits the forwarded
-bytes. The difference shows that bytes changed. It cannot tell the client
+bytes. The gateway reports different bytes at each stage. It cannot tell the client
 whether the gateway changed a prompt or only changed routing metadata.
 
 [Teep pins sessions](../../internal/provider/aci/pin.go) in
@@ -181,11 +181,22 @@ response and a pinned session. It checks the received request hash
 [when available](../providers/phalacloud/phalacloud_support.md#receipts).
 It requires a different final hash because the gateway must remove the
 session pin. It rejects ambiguous attempts and requires the signed upstream
-model to match the request model. It does not verify the transformation.
-A gateway can change instructions or inference parameters and sign both
-hashes without teep detecting an unauthorized change. A valid signature
-authenticates the gateway's statements. It cannot prove which bytes the
-upstream processed. Current Venice compatibility routes provide no receipt.
+model to match the request model.
+
+[Teep checks the final hash](../../internal/provider/aci/transformation.go)
+against the expected request after session pin removal. Other changes fail
+`aci_request_transformation_verified`. Phala Cloud allows this failure by
+default. A gateway that adds instructions or tool definitions can therefore
+change a request without blocking the response. An unknown serialization
+can produce the same finding. Enforcing the factor blocks both cases for
+buffered responses. For streams the check happens after delivery.
+
+A match binds the gateway's signed statement to one expected body. It
+would detect added tools in that body if the gateway reports its actual
+bytes. It cannot exclude separate tool calls, extra requests or a false
+statement by a compromised signer. The analogous [Tinfoil router risk](tinfoil_cloud_integrity.md#gap-2-ehbp-terminates-at-the-router-and-expands-the-trusted-computing-base)
+also requires evidence of which helpers ran. Current Venice compatibility
+routes provide no receipt.
 
 ### Relay and Compatibility-Route Gaps
 
@@ -220,7 +231,7 @@ These fixes are complementary and divide by owner.
 
 ### Verifier-Side Changes
 
-- Check the final hash against bytes teep can reproduce from the request and approved route rules. Report [unverifiable changes](#changes-to-the-forwarded-request) separately from signature, response and session failures. A provider that adds private fields needs a verifiable binding to the user-controlled fields.
+- Extend the [transformation check](#changes-to-the-forwarded-request) only for independently reproducible rules. A provider that adds private fields needs a verifiable binding to the user-controlled fields.
 - **Corroborate KMS root, KMS attestation, and gateway app ID on-chain:** Pin the on-chain contract address and chain ID (read finalized state via multi-RPC quorum, fail closed, governed like online collateral) and check each pinned pair of KMS root and `app_id` against it. To fully close KMS custody, also verify the KMS CVM's own bootstrap/serving attestation and authorized `compose_hash`es (see [Dstack KMS Key Custody, Baseline 2](dstack_kms_key_custody.md#baseline-2-publish-dstack-kms-getmeta-evidence-and-pin-the-kms-root) and [Path B](dstack_kms_key_custody.md#path-b-keep-shared-kms-e2ee-keys-constrain-dstack-kms-in-the-tcb)).
 - **Pin expected attestation format per model:** Prevent a provider from silently downgrading a host-attested dstack model to gateway-only ACI/1 reporting.
 - **Verify gateway compose images, prod-only OS measurements, and signed provenance:** Pin expected gateway container digests, signed provenance, and prod-only `os_image_hash` / boot measurements independently of model-tier compose verification so a `dev` dstack image with `sshd` cannot be substituted to turn unmeasured `user_config` into root SSH access.

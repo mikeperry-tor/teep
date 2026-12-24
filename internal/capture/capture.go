@@ -93,10 +93,11 @@ type E2EEOutcome struct {
 // ReceiptOutcome records the result of the ACI/1 receipt check of a probe.
 // A replay restores it; it does not check the recorded receipt again.
 type ReceiptOutcome struct {
-	Failed       bool   `json:"failed,omitempty"`
-	ErrMsg       string `json:"error,omitempty"`
-	Detail       string `json:"detail,omitempty"`
-	UnknownCount int    `json:"unknown_count,omitempty"`
+	TransformationFailed bool   `json:"transformation_failed,omitempty"`
+	Failed               bool   `json:"failed,omitempty"`
+	ErrMsg               string `json:"error,omitempty"`
+	Detail               string `json:"detail,omitempty"`
+	UnknownCount         int    `json:"unknown_count,omitempty"`
 }
 
 // TLSInferenceOutcome records a TLS-only probe independently of E2EE.

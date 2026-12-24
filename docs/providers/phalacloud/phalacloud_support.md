@@ -292,6 +292,21 @@ apart. Then `aci.VerifyReceipt` checks:
 Teep does not compare `chat_id`. See [changes to the forwarded request](../../attestation_gaps/aci_gateway.md#changes-to-the-forwarded-request)
 for the limits of the signed hashes.
 
+Teep evaluates `aci_request_transformation_verified` separately. For each
+verified receipt, teep must reproduce the received body hash and match
+the final hash to the [expected forwarded body](../../../internal/provider/aci/transformation.go).
+Teep removes only `provider.aci_session_ids` and omits `provider` if empty.
+It keeps the other fields and uses compact JSON. For E2EE it starts with
+the restored plaintext, including the requested streaming mode on the wire.
+An intermediate hash cannot substitute for the final hash.
+
+Other changes, including different serialization or private cache fields,
+fail this factor. Phala Cloud allows that failure by default. A warning
+identifies the factor on each affected response. To require the match,
+omit the factor from the effective `allow_fail` list. Keep the other desired
+exceptions when replacing the list. The separate receipt checks above still
+apply. Teep never reuses a transformation result for another response.
+
 A non-stream response reaches the client only after its receipt verifies.
 A stream is relayed to the client before its receipt is checked: teep
 checks the receipt after the stream ends. The property is: every response
@@ -518,13 +533,16 @@ list, not `mrtd_allow` and `mrseam_allow`, and the REPORTDATA and GPU
 evidence against the session nonce, not the client nonce. A user who
 enforces one of these factors blocks every Phala Cloud model.
 `aci_session_verified` and `aci_receipt_verified` are enforced.
-`aci_receipt_verified` is a deferred skip, which does not block, when there
+Both receipt and transformation checks remain deferred and do not block when there
 is no probe receipt to check: in `teep serve`, which checks the receipt of
 every response instead, in `teep verify` when the report blocks inference
 requests (teep sends no probe then), without an API key, with `--offline`
 (an offline run sends no probe), for a model that the probe does not cover
-(see [Known limitations](#known-limitations)), and after a probe whose
-stream failed.
+(see [Known limitations](#known-limitations)), and when the probe fails before teep accepts the response headers.
+After teep accepts the headers, even an interrupted stream requires a
+receipt check. Replay retains recorded failures and defers recorded
+successes. A capture without a transformation result cannot establish
+a successful transformation.
 
 ## Known limitations
 

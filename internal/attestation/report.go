@@ -93,6 +93,9 @@ const (
 	FactorACIKeyCustody        = "aci_key_custody"
 	FactorACISessionVerified   = "aci_session_verified"
 	FactorACISessionHost       = "aci_session_host_attested"
+
+	FactorACIRequestTransformationVerified = "aci_request_transformation_verified"
+
 	FactorACIReceiptVerified   = "aci_receipt_verified"
 	FactorACIBackendNamed      = "aci_backend_named"
 	FactorTLSKeyBinding        = "tls_key_binding"
@@ -391,25 +394,29 @@ func (r *VerificationReport) MarkE2EEFailed(detail string) {
 	}
 }
 
-// MarkACIReceipt sets aci_receipt_verified from the probe t that ran after
-// the report was built, or, for a nil t, to a deferred Skip that states
-// noProbe. It changes the factor only while it is a deferred Skip, so a
-// recorded Pass or Fail is never replaced. The factor keeps its
-// enforcement, and the counters are recomputed. A report without the
-// factor is not changed.
+// MarkACIReceipt updates both deferred checks from the same probe.
+// Keep each factor's enforcement and never replace a completed check.
 func (r *VerificationReport) MarkACIReceipt(t *E2EETestResult, noProbe string) {
+	changed := false
 	for i := range r.Factors {
 		f := &r.Factors[i]
-		if f.Name != FactorACIReceiptVerified {
+		if f.Status != Skip || !f.Deferred {
 			continue
 		}
-		if f.Status != Skip || !f.Deferred {
-			return
+		var next FactorResult
+		switch f.Name {
+		case FactorACIReceiptVerified:
+			next = aciReceiptFactor(t, noProbe)
+		case FactorACIRequestTransformationVerified:
+			next = aciTransformationFactor(t, noProbe)
+		default:
+			continue
 		}
-		next := aciReceiptFactor(t, noProbe)
 		f.Status, f.Detail, f.Deferred = next.Status, next.Detail, next.Deferred
+		changed = true
+	}
+	if changed {
 		r.recomputeCounters()
-		return
 	}
 }
 
@@ -861,6 +868,7 @@ var PhalaCloudACIDefaultAllowFail = append(
 	FactorNonceMatch,
 	FactorGWNonceMatch,
 	FactorACISessionHost,
+	FactorACIRequestTransformationVerified,
 )
 
 // NanoGPTACIDefaultAllowFail is the default allow_fail list for the gateway
@@ -884,7 +892,7 @@ var KnownFactors = []string{
 	FactorTEETCBNotRevoked, FactorNvidiaPayloadPresent, FactorNvidiaSignature, FactorNvidiaClaims,
 	FactorNvidiaClientNonce, FactorNvidiaNRAS, FactorE2EECapable, FactorE2EEUsable,
 	FactorACIKeyCustody, FactorACIBackendNamed, FactorACISessionVerified, FactorACISessionHost,
-	FactorACIReceiptVerified, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
+	FactorACIReceiptVerified, FactorACIRequestTransformationVerified, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
 	FactorMeasuredWeights, FactorBuildTransparency, FactorComponentRecognition,
 	FactorProviderSigner, FactorComponentSignature, FactorCPUIDRegistry,
 	FactorComposeBinding, FactorSigstoreVerify, FactorSigstoreCode, FactorEventLogIntegrity,
@@ -988,12 +996,17 @@ type E2EETestResult struct {
 	// NoReceiptCheck, when set, says why a probe that ran did not check
 	// the receipt (aci_receipt_verified stays a deferred Skip with it).
 	NoReceiptCheck string
+	// RecordedTransformationFailure preserves a failed check on replay.
+	RecordedTransformationFailure bool
 }
 
 // ACIReceiptResult is the result of the cryptographic check of the ACI/1
 // receipt of a response: its presence, signature, keyset, session and
 // hashes (ACI/1 §9.3).
 type ACIReceiptResult struct {
+	// TransformationVerified requires a verified receipt and a final
+	// request hash that teep reproduced independently.
+	TransformationVerified bool
 	// Err is set when the receipt is missing, malformed, forged or cites a
 	// session that teep did not pin.
 	Err error
@@ -1513,6 +1526,7 @@ func buildEvaluators(includeGateway bool) []evaluatorFunc {
 		evalACISessionVerified,
 		evalACISessionHost,
 		evalACIReceiptVerified,
+		evalACITransformation,
 		// Tier 3: Supply Chain & Channel Integrity
 		evalTLSKeyBinding,
 		evalCPUGPUChain,
@@ -2391,6 +2405,30 @@ func evalACISessionHost(in *ReportInput) []FactorResult {
 	}
 	return factor(TierBinding, FactorACISessionHost, Pass,
 		fmt.Sprintf("the evidence of each of the %d pinned sessions covers the model host", len(s.Pinned)))
+}
+
+func evalACITransformation(in *ReportInput) []FactorResult {
+	if in.Raw == nil || !in.Raw.ACICanonicalReport {
+		return factor(TierBinding, FactorACIRequestTransformationVerified, NotApplicable, "not the canonical ACI/1 report")
+	}
+	return []FactorResult{aciTransformationFactor(in.E2EETest, "teep serve checks the forwarded request hash on each response")}
+}
+
+func aciTransformationFactor(t *E2EETestResult, noProbe string) FactorResult {
+	f := FactorResult{Tier: TierBinding, Name: FactorACIRequestTransformationVerified, Status: Fail}
+	switch {
+	case t != nil && t.RecordedTransformationFailure:
+		f.Detail = "recorded failure to verify the forwarded request"
+	case t == nil || t.Receipt == nil:
+		f.Status, f.Deferred, f.Detail = Skip, true, aciReceiptFactor(t, noProbe).Detail
+	case t.Receipt.Err != nil:
+		f.Detail = "no verified receipt for the forwarded request"
+	case !t.Receipt.TransformationVerified:
+		f.Detail = "cannot reproduce the final request after session pin removal"
+	default:
+		f.Status, f.Detail = Pass, "forwarded hash matches the request after session pin removal"
+	}
+	return f
 }
 
 // evalACIReceiptVerified states whether the receipt of the teep verify

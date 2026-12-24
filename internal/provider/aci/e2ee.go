@@ -65,7 +65,17 @@ func (a *E2EE) EncryptRequest(body []byte, raw *attestation.RawAttestation, endp
 		return e2ee.EncryptResult{}, fmt.Errorf("restored E2EE v2 request: %w", err)
 	}
 	session.SetRestoredRequestHash(hash)
-	return e2ee.EncryptResult{Body: out, Session: session}, nil
+	// PrepareInference adds provider.aci_session_ids for every pinned
+	// request. A standalone keyset diagnostic carries no constraints.
+	if _, constrained := full["provider"]; !raw.ACICanonicalReport || !constrained {
+		return e2ee.EncryptResult{Body: out, Session: session}, nil
+	}
+	forwarded, err := ForwardedRequestHash(restored)
+	if err != nil {
+		session.Zero()
+		return e2ee.EncryptResult{}, err
+	}
+	return e2ee.EncryptResult{Body: out, Session: session, ACIForwardedHash: forwarded}, nil
 }
 
 // refuseUnencryptedFreeText refuses a request that carries free text in a

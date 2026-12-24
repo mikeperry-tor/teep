@@ -2768,8 +2768,9 @@ type upstreamResult struct {
 	EHBP    *e2ee.EHBPSession
 	// RequestHash is the request hash that a receipt must state, or nil
 	// when teep cannot reproduce it (SEE: provider.ReceiptRequestHash).
-	RequestHash *[32]byte
-	Cancel      context.CancelFunc
+	RequestHash   *[32]byte
+	ForwardedHash *[32]byte
+	Cancel        context.CancelFunc
 	// RelayDeadline bounds the relay and the downstream writes. The
 	// upstream request may run later than it, by the receipt check's
 	// tail read (SEE: authorizedRoundtrip). Zero means the request's own

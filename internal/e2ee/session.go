@@ -111,11 +111,13 @@ type Decryptor interface {
 // Exactly one of Session, Chutes, or EHBP is non-nil for E2EE requests.
 // For EHBP, BodyReader is set instead of Body (streaming encryption).
 type EncryptResult struct {
-	Body       []byte       // field-level E2EE (Venice, NearCloud)
-	BodyReader io.Reader    // EHBP streaming encrypted body
-	Session    Decryptor    // Venice, NearCloud field-level E2EE
-	Chutes     *ChutesE2EE  // Chutes full-body relay state
-	EHBP       *EHBPSession // Tinfoil EHBP full-body state
+	// ACIForwardedHash covers the expected plaintext after session pin removal.
+	ACIForwardedHash *[32]byte
+	Body             []byte       // field-level E2EE (Venice, NearCloud)
+	BodyReader       io.Reader    // EHBP streaming encrypted body
+	Session          Decryptor    // Venice, NearCloud field-level E2EE
+	Chutes           *ChutesE2EE  // Chutes full-body relay state
+	EHBP             *EHBPSession // Tinfoil EHBP full-body state
 }
 
 // ChutesE2EE carries the per-request state for the Chutes E2EE protocol:

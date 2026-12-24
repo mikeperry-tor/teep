@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/tlsct"
@@ -253,7 +254,7 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 	check := &aci.ReceiptCheck{
 		Keys: value.report.ACIReceiptKeys, KeysetDigest: value.report.ACIKeysetDigest, NotAfter: value.report.ACIKeysetNotAfter,
 		Endpoint: input.path, Method: http.MethodPost, Model: input.model,
-		ResponseHash: responseHash, RequestHash: result.upstream.RequestHash, Sessions: value.report.ACIPinnedSessions,
+		ResponseHash: responseHash, RequestHash: result.upstream.RequestHash, ForwardedHash: result.upstream.ForwardedHash, Sessions: value.report.ACIPinnedSessions,
 	}
 	if err := aci.VerifyReceipt(receipt, check); err != nil {
 		if errors.Is(err, aci.ErrReceiptRouteMismatch) {
@@ -269,6 +270,13 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		}
 		return s.receiptFailed(ctx, input, result, "receipt_rejected", err, true)
 	}
+	if !receipt.TransformationVerified(check) {
+		if !allowsUnverifiedTransformation(value.report) {
+			return s.receiptFailed(ctx, input, result, "receipt_transformation_failed", errors.New("cannot verify the forwarded request"), delivered)
+		}
+		s.authorizations.log().WarnContext(ctx, "cannot verify the forwarded request",
+			"provider", input.provider.Name, "factor", attestation.FactorACIRequestTransformationVerified)
+	}
 	// Log only the number of unknown members in a receipt
 	// that verified.
 	if len(receipt.Unknown) > 0 {
@@ -279,6 +287,17 @@ func (s *Server) verifyResponseReceipt(ctx context.Context, input *authorizedReq
 		slog.String("provider", input.provider.Name), slog.String("model", input.key.Model()),
 		slog.Bool("request_hash_checked", check.RequestHash != nil))
 	return nil
+}
+
+// The authorization report owns the policy. A request outcome must not
+// change the policy or stand in for another request's receipt.
+func allowsUnverifiedTransformation(report *attestation.VerificationReport) bool {
+	for _, f := range report.Factors {
+		if f.Name == attestation.FactorACIRequestTransformationVerified {
+			return !f.Enforced
+		}
+	}
+	return false
 }
 
 // receiptFailed logs a failed receipt check at error level and returns its

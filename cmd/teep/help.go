@@ -321,24 +321,19 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorACIReceiptVerified,
 		Tier:    2,
 		Summary: "The receipt of the verify probe did not pass the receipt check",
-		Description: "Phala Cloud ACI/1 specific: teep verify fetches the " +
-			"signed receipt of its probe response and checks it (ACI/1 " +
-			"§9.3): the signature under a keyset receipt key, the keyset " +
-			"digest, the endpoint, model and served time, the request and " +
-			"response hashes, and that the upstream session it cites is one " +
-			"that teep pinned. Once the probe stream verified, fails on " +
-			"every failure to obtain a verified receipt: a missing or " +
-			"malformed receipt id or receipt, a receipt that the gateway " +
-			"does not serve, a failed check, and a failed receipt request " +
-			"(a network fault can cause that one too; its detail says to " +
-			"run again). Skipped, and not blocking, when there is no " +
-			"receipt to check: in teep serve, which checks the receipt of " +
-			"every response, when the report blocks inference requests, " +
-			"without an API key, with --offline, or when the probe stream " +
-			"failed (e2ee_usable reports that failure). A replay keeps a " +
-			"recorded failure and shows a recorded pass as a deferred skip: " +
-			"it does not check the receipt again. Enforced. Not applicable " +
-			"for other formats.",
+		Description: "For Phala Cloud, teep verify requires a signed receipt once it accepts the probe response headers, " +
+			"even if the stream later fails. It checks the keyset, route, serving time, pinned session, forwarding evidence, " +
+			"response hash and reproducible request hash. A missing or invalid receipt fails this enforced check. " +
+			"Without accepted headers the check stays deferred. Replay keeps failures and defers recorded passes. " +
+			"Teep serve checks each successful response separately.",
+	},
+	{
+		Name:    attestation.FactorACIRequestTransformationVerified,
+		Tier:    2,
+		Summary: "Cannot verify the request forwarded by the gateway",
+		Description: "For a signed ACI receipt, teep compares the final request hash with the body after removing session constraints. " +
+			"Other rewrites and unknown serialization fail this check. Phala Cloud allows this failure by default. " +
+			"The separate receipt check still requires forwarding evidence and a pinned session.",
 	},
 	// Tier 3: Supply Chain & Channel Integrity
 	{
