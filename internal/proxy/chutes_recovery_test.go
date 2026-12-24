@@ -115,41 +115,59 @@ type framingPool struct {
 func (p *framingPool) MarkFailed(_, _ string) { p.failed = true }
 func (p *framingPool) Invalidate(string)      { p.invalidated = true }
 
-func TestChutesTrailingErrorRetainsPublication(t *testing.T) {
-	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
-		t.Helper()
-		model, err := e2ee.NewChutesSession()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer model.Zero()
-		key := model.MLKEMClientPubKeyBase64()
-		s, prov, _, publication := newChutesKeyMissTestServer(t, &mockAttester{}, &mockE2EEMaterialFetcher{}, key)
-		enc := &recoveringChutesEncryptor{E2EE: chutes.NewE2EE(), t: t, reply: make(chan string, 1)}
-		prov.Encryptor = enc
-		pool := &framingPool{countingPool: countingPool{key: key}}
-		prov.E2EEMaterialFetcher = pool
-		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, (<-enc.reply)+"event: error\ndata: private\n\n")
-		})).URL
-		prov.Preparer = chutes.NewPreparer(prov.APIKey, prov.BaseURL)
-		req := httptest.NewRequest(http.MethodPost, "https://proxy.example/v1/chat/completions", strings.NewReader(`{"model":"chutes:model","stream":true,"messages":[{"role":"user","content":"test"}]}`))
-		req.Header.Set("Content-Type", "application/json")
-		rec := newInferenceRecorder()
-		confirmed := false
-		s.endpointHandler(&chatEndpoint, func(_ *attestation.VerificationReport, encrypted bool) { confirmed = encrypted })(rec, req)
+func TestChutesDeliveryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		flushAt    int
+		tail       string
+		invalidate bool
+	}{
+		{"trailing error", 0, "event: error\ndata: private\n\n", false},
+		{"data", 1, "", false},
+		{"terminal", 2, "", false},
+		{"decryption after failed flush", 1, "data: {\"e2e_error\":\"private\"}\n\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+				t.Helper()
+				model, err := e2ee.NewChutesSession()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer model.Zero()
+				key := model.MLKEMClientPubKeyBase64()
+				s, prov, _, publication := newChutesKeyMissTestServer(t, &mockAttester{}, &mockE2EEMaterialFetcher{}, key)
+				enc := &recoveringChutesEncryptor{E2EE: chutes.NewE2EE(), t: t, reply: make(chan string, 1)}
+				prov.Encryptor = enc
+				pool := &framingPool{countingPool: countingPool{key: key}}
+				prov.E2EEMaterialFetcher = pool
+				prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					body := <-enc.reply
+					if tc.invalidate {
+						body = strings.TrimSuffix(body, "data: [DONE]\n\n")
+					}
+					_, _ = io.WriteString(w, body+tc.tail)
+				})).URL
+				prov.Preparer = chutes.NewPreparer(prov.APIKey, prov.BaseURL)
+				req := httptest.NewRequest(http.MethodPost, "https://proxy.example/v1/chat/completions", strings.NewReader(`{"model":"chutes:model","stream":true,"messages":[{"role":"user","content":"test"}]}`))
+				req.Header.Set("Content-Type", "application/json")
+				rec := &deliveryFailureWriter{inferenceRecorder: newInferenceRecorder(), flushAt: tc.flushAt}
+				confirmed := false
+				s.endpointHandler(&chatEndpoint, func(_ *attestation.VerificationReport, encrypted bool) { confirmed = encrypted })(rec, req)
 
-		out := rec.Body.String()
-		if !strings.Contains(out, "event: error") || strings.Contains(out, "[DONE]") || strings.Contains(out, "private") || !strings.Contains(out, `"choices":[]`) {
-			t.Error("unexpected client output")
-		}
-		if enc.calls != 1 || pool.failed || pool.invalidated || !s.reportPublicationCurrent(providerModelKey{prov.Name, "model"}, publication) {
-			t.Error("framing error retried or invalidated authorization")
-		}
-		outcome := s.stats.getModelStats(prov.Name, "model").exchange.snapshot()[attestation.FactorE2EEUsable]
-		if confirmed || outcome.Passed != 0 || s.stats.lastSuccessAt.Load() != 0 {
-			t.Error("framing error confirmed success")
-		}
-	})
+				out := rec.Body.String()
+				if rec.failed != (tc.flushAt > 0) || tc.flushAt == 0 && !strings.Contains(out, "event: error") || strings.Contains(out, "[DONE]") != (tc.flushAt == 2) || strings.Contains(out, "private") || !strings.Contains(out, `"choices":[]`) {
+					t.Error("unexpected client output")
+				}
+				if enc.calls != 1 || pool.failed != tc.invalidate || pool.invalidated != tc.invalidate || tc.invalidate == s.reportPublicationCurrent(providerModelKey{prov.Name, "model"}, publication) {
+					t.Error("wrong retry or invalidation on delivery failure")
+				}
+				outcome := s.stats.getModelStats(prov.Name, "model").exchange.snapshot()[attestation.FactorE2EEUsable]
+				if confirmed || outcome.Passed != 0 || s.stats.lastSuccessAt.Load() != 0 {
+					t.Error("delivery failure confirmed success")
+				}
+			})
+		})
+	}
 }

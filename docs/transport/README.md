@@ -783,9 +783,12 @@ the response size. The byte count uses successful write counts, including partia
 writes that return an error; it does not prove client receipt. An end marker does not establish successful
 completion: remaining response bytes must still pass completion validation.
 `response_io_failure` distinguishes observed body read, downstream write, and
-downstream flush errors. Response interceptors preserve flush errors and record
-that a flush commits headers. A failed flush prevents response success and does
-not invalidate authorization. `response_body_read_failed` preserves an observed read
+downstream flush errors. A flush commits headers. For HTTP 200 inference responses,
+both the report cache and authorization store paths retain the first
+downstream write or flush failure, including a short write. This failure blocks success and E2EE confirmation.
+It does not authorize replay or invalidate the report, nonce pool or
+authorization. An independent decryption failure still invalidates the
+matching publication or generation. `response_body_read_failed` preserves an observed read
 failure when writing or flushing the error response also fails. Body reads can
 fail from network I/O, decryption, or context cancellation; this field does not assign blame to the provider.
 

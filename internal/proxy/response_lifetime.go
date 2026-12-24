@@ -3,8 +3,11 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/13rac1/teep/internal/e2ee"
 )
 
 // responseLifetime bounds buffered response processing and downstream writes
@@ -20,17 +23,23 @@ type responseLifetime struct {
 	onFirstWrite func()
 }
 
+// trackDelivery retains the first write or flush failure, even when the
+// relay uses http.Flusher or ignores a write result. The caller owns deadlines.
+func trackDelivery(ctx context.Context, w http.ResponseWriter) *responseLifetime {
+	return &responseLifetime{ResponseWriter: w, controller: http.NewResponseController(w), contextErr: ctx.Err}
+}
+
 func newResponseLifetime(ctx context.Context, w http.ResponseWriter) (*responseLifetime, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	controller := http.NewResponseController(w)
+	writer := trackDelivery(ctx, w)
 	if deadline, ok := ctx.Deadline(); ok {
-		if err := controller.SetWriteDeadline(deadline); err != nil {
+		if err := writer.controller.SetWriteDeadline(deadline); err != nil {
 			return nil, err
 		}
 	}
-	return &responseLifetime{ResponseWriter: w, controller: controller, contextErr: ctx.Err}, nil
+	return writer, nil
 }
 
 func (w *responseLifetime) WriteHeader(status int) {
@@ -51,6 +60,9 @@ func (w *responseLifetime) Write(body []byte) (int, error) {
 		w.onFirstWrite = nil
 	}
 	n, err := w.ResponseWriter.Write(body)
+	if err == nil && n != len(body) {
+		err = io.ErrShortWrite
+	}
 	w.err = err
 	if err != nil {
 		w.failedOperation = "downstream_write"
@@ -65,6 +77,23 @@ func (w *responseLifetime) Flush() {
 			w.failedOperation = "downstream_flush"
 		}
 	}
+}
+
+// Preserve the flush capability of the intercepted writer.
+func (w *responseLifetime) relayWriter() http.ResponseWriter {
+	if _, ok := w.ResponseWriter.(http.Flusher); !ok {
+		return struct{ http.ResponseWriter }{w}
+	}
+	return w
+}
+
+// Preserve independent authentication failures. Never classify or log
+// a downstream failure by its text or underlying error identity.
+func (w *responseLifetime) relayResult(relayErr error) error {
+	if relayErr == nil && w.check() != nil {
+		return fmt.Errorf("%w: downstream delivery failed", e2ee.ErrRelayFailed)
+	}
+	return relayErr
 }
 
 func (w *responseLifetime) check() error {

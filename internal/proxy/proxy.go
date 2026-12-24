@@ -2033,7 +2033,9 @@ func (s *Server) relayWithRetry(
 		maxRelayAttempts = chutesMaxAttempts
 	}
 
-	ri, riWriter := newResponseInterceptor(w)
+	ri, intercepted := newResponseInterceptor(w)
+	delivery := trackDelivery(ctx, intercepted)
+	riWriter := delivery.relayWriter()
 	var ss e2ee.StreamStats
 	var relayErr error
 	var lastChuteID string // track for post-loop nonce pool invalidation
@@ -2155,6 +2157,7 @@ func (s *Server) relayWithRetry(
 		result.upstreamDur += time.Since(upstreamRelayStart)
 		recordTokPerSec(ms, ss)
 
+		relayErr = delivery.relayResult(relayErr)
 		if !errors.Is(relayErr, e2ee.ErrDecryptionFailed) {
 			if relayErr == nil {
 				result.e2eeUnconfirmed = !ur.confirmedE2EE(endpoint, stream, ss)
