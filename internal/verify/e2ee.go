@@ -3,7 +3,6 @@ package verify
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,94 +333,67 @@ func verifyChutesProbe(resp *http.Response, session *e2ee.ChutesSession, apiKey 
 
 	extraHeaderNames, omittedHeaderNames := nonStandardResponseHeaderNames(resp.Header)
 
-	scanner, cleanup := e2ee.NewSSEScanner(resp.Body)
-	defer cleanup()
-
 	var streamKey []byte
 	defer func() { clear(streamKey) }()
-	var unknownFields, missingFields sseFieldDiagnostics
+	var unknownFields sseFieldDiagnostics
 	defer func() {
 		unknownFields.warn(logger, "unexpected JSON fields", "e2ee SSE event")
-		missingFields.warn(logger, "missing JSON fields", "e2ee SSE event")
 	}()
 	decryptedChunks := 0
 	usageEvents := 0
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		data, isData := e2ee.SSEData(line)
-		if !isData {
-			continue
-		}
-		if data == "[DONE]" {
-			break
-		}
-
-		var event struct {
-			E2EInit  *string `json:"e2e_init,omitempty"`
-			E2E      *string `json:"e2e,omitempty"`
-			E2EError *string `json:"e2e_error,omitempty"`
-			Usage    any     `json:"usage,omitempty"`
-		}
-		unknown, missing, err := jsonstrict.Unmarshal([]byte(data), &event)
+	decode := func(data string) ([]byte, error) {
+		event, unknown, err := e2ee.ParseChutesEvent(data)
 		if err != nil {
-			return &attestation.E2EETestResult{
-				Attempted: true,
-				Err:       fmt.Errorf("parse SSE event (%d bytes): %w", len(data), err),
-			}
+			return nil, fmt.Errorf("parse SSE event (%d bytes): %w", len(data), err)
 		}
 		unknownFields.add(unknown)
-		missingFields.add(missing)
-
 		switch {
-		case event.E2EInit != nil:
+		case event.Init != nil:
 			clear(streamKey)
-			streamKey, err = session.DecryptStreamInitChutes(*event.E2EInit)
+			streamKey, err = e2ee.DecryptChutesInitEvent(event.Init, session)
 			if err != nil {
-				return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("derive stream key: %w", err)}
+				return nil, err
 			}
-		case event.E2E != nil:
+		case event.Chunk != nil:
 			if streamKey == nil {
-				return &attestation.E2EETestResult{Attempted: true, Err: errors.New("e2e event before e2e_init")}
+				return nil, errors.New("e2e event before e2e_init")
 			}
-			encrypted, err := base64.StdEncoding.DecodeString(*event.E2E)
+			plaintext, err := e2ee.DecryptChutesChunkEvent(event.Chunk, streamKey)
 			if err != nil {
-				return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("decode e2e chunk: %w", err)}
-			}
-			plaintext, err := e2ee.DecryptStreamChunkChutes(encrypted, streamKey)
-			if err != nil {
-				return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("decrypt e2e chunk %d: %w", decryptedChunks+1, err)}
-			}
-			// The Chutes server encrypts full SSE lines including
-			// "data: " prefix and trailing newlines. Strip these
-			// before validating the JSON payload.
-			chunk := bytes.TrimSpace(plaintext)
-			chunk = bytes.TrimPrefix(chunk, []byte("data: "))
-			// Empty chunks (inter-event newlines) and the [DONE]
-			// sentinel are valid decrypted content, not JSON.
-			if len(chunk) == 0 || string(chunk) == "[DONE]" {
-				decryptedChunks++
-				continue
-			}
-			if !json.Valid(chunk) {
-				return &attestation.E2EETestResult{
-					Attempted: true,
-					Err:       fmt.Errorf("decrypted chunk %d (%d bytes) is not valid JSON", decryptedChunks+1, len(plaintext)),
-				}
+				return nil, err
 			}
 			decryptedChunks++
-		case event.E2EError != nil:
-			msg := provider.UpstreamErrorMessage([]byte(*event.E2EError), apiKey, config.RedactKey(apiKey))
-			if msg != "" {
-				return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("server e2e_error: %s", msg)}
+			return plaintext, nil
+		case event.ServerError != nil:
+			var detail string
+			if json.Unmarshal(event.ServerError, &detail) != nil {
+				return nil, errors.New("invalid Chutes error event")
 			}
-			return &attestation.E2EETestResult{Attempted: true, Err: errors.New("server e2e_error event")}
+			msg := provider.UpstreamErrorMessage([]byte(detail), apiKey, config.RedactKey(apiKey))
+			if msg != "" {
+				return nil, fmt.Errorf("server e2e_error: %s", msg)
+			}
+			return nil, errors.New("server e2e_error event")
 		case event.Usage != nil:
 			usageEvents++
 		}
+		return nil, nil
 	}
-	if err := scanner.Err(); err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("read SSE stream: %w", err)}
+	_, err := e2ee.ReadChutesStream(resp.Body, decode, func(line string) error {
+		if line == "" {
+			return nil
+		}
+		if data, ok := e2ee.SSEData(line); ok {
+			line = data
+		}
+		if !json.Valid([]byte(line)) {
+			return errors.New("decrypted Chutes line is not valid JSON")
+		}
+		return nil
+	})
+	if err != nil {
+		return &attestation.E2EETestResult{Attempted: true, Err: err}
 	}
 
 	if streamKey == nil {

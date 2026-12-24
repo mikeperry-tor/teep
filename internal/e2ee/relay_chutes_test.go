@@ -158,7 +158,7 @@ func TestRelayStreamChutes_ZerosStreamKey(t *testing.T) {
 			if len(derived) == 1 && !isAllZero(derived[0]) {
 				t.Error("first stream key was not zeroed before replacing on second e2e_init")
 			}
-			k, derr := handleChutesInit(raw, s)
+			k, derr := DecryptChutesInitEvent(raw, s)
 			if derr == nil {
 				derived = append(derived, k)
 			}
@@ -193,7 +193,7 @@ func TestRelayStreamChutes_ZerosStreamKey(t *testing.T) {
 		var derived []byte
 		rec := httptest.NewRecorder()
 		_, err = relayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sseInput), session, func(raw json.RawMessage, s *ChutesSession) ([]byte, error) {
-			k, derr := handleChutesInit(raw, s)
+			k, derr := DecryptChutesInitEvent(raw, s)
 			derived = k
 			return k, derr
 		})
@@ -339,16 +339,17 @@ func TestRelayStreamChutes_DoneWithoutChunks(t *testing.T) {
 		t.Fatalf("NewChutesSession: %v", err)
 	}
 
+	defer session.Zero()
 	kemCtB64, _ := simulateServerStreamInit(t, session)
 	initJSON, _ := json.Marshal(map[string]string{"e2e_init": kemCtB64})
 	input := fmt.Sprintf("data: %s\n\ndata: [DONE]\n\n", initJSON)
 
 	rec := httptest.NewRecorder()
-	_, _ = RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(input), session)
+	stats, err := RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(input), session)
 
-	// [DONE] without header written: should not write [DONE] to output.
-	body := rec.Body.String()
-	t.Logf("done-without-chunks: status=%d body=%q", rec.Code, body)
+	if err != nil || !stats.EndMarkerSeen || stats.Chunks != 0 || rec.Body.Len() != 0 {
+		t.Error("expected an observed marker without delivery or decrypted chunks")
+	}
 }
 
 func TestRelayNonStreamChutes_DecryptError_NoResponse(t *testing.T) {
@@ -390,7 +391,7 @@ func TestRelayStreamChutes_ScannerError_ReturnsRelayFailed(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// handleChutesInit error branches
+// DecryptChutesInitEvent error branches
 // --------------------------------------------------------------------------
 
 func TestHandleChutesInit_InvalidJSON(t *testing.T) {
@@ -399,11 +400,11 @@ func TestHandleChutesInit_InvalidJSON(t *testing.T) {
 		t.Fatalf("NewChutesSession: %v", err)
 	}
 	// Pass invalid JSON (not a string) — json.Unmarshal will fail.
-	_, err = handleChutesInit(json.RawMessage(`{invalid}`), session)
+	_, err = DecryptChutesInitEvent(json.RawMessage(`{invalid}`), session)
 	if err == nil {
 		t.Fatal("expected error for invalid JSON")
 	}
-	t.Logf("handleChutesInit invalid JSON: %v", err)
+	t.Logf("DecryptChutesInitEvent invalid JSON: %v", err)
 }
 
 func TestHandleChutesInit_DecryptFail(t *testing.T) {
@@ -414,43 +415,43 @@ func TestHandleChutesInit_DecryptFail(t *testing.T) {
 	// Pass a valid base64 string but wrong KEM ciphertext (too short).
 	badKEM := base64.StdEncoding.EncodeToString([]byte("bad-kem-ciphertext"))
 	raw, _ := json.Marshal(badKEM)
-	_, err = handleChutesInit(raw, session)
+	_, err = DecryptChutesInitEvent(raw, session)
 	if err == nil {
 		t.Fatal("expected error for bad KEM ciphertext")
 	}
-	t.Logf("handleChutesInit decrypt fail: %v", err)
+	t.Logf("DecryptChutesInitEvent decrypt fail: %v", err)
 }
 
 // --------------------------------------------------------------------------
-// handleChutesChunk error branches
+// DecryptChutesChunkEvent error branches
 // --------------------------------------------------------------------------
 
 func TestHandleChutesChunk_InvalidJSON(t *testing.T) {
-	_, err := handleChutesChunk(json.RawMessage(`{invalid}`), make([]byte, 32))
+	_, err := DecryptChutesChunkEvent(json.RawMessage(`{invalid}`), make([]byte, 32))
 	if err == nil {
 		t.Fatal("expected error for invalid JSON")
 	}
-	t.Logf("handleChutesChunk invalid JSON: %v", err)
+	t.Logf("DecryptChutesChunkEvent invalid JSON: %v", err)
 }
 
 func TestHandleChutesChunk_InvalidBase64(t *testing.T) {
 	raw, _ := json.Marshal("!!!not-base64!!!")
-	_, err := handleChutesChunk(raw, make([]byte, 32))
+	_, err := DecryptChutesChunkEvent(raw, make([]byte, 32))
 	if err == nil {
 		t.Fatal("expected error for invalid base64")
 	}
-	t.Logf("handleChutesChunk invalid base64: %v", err)
+	t.Logf("DecryptChutesChunkEvent invalid base64: %v", err)
 }
 
 func TestHandleChutesChunk_DecryptFail(t *testing.T) {
 	// Valid base64 but wrong content — decryption will fail.
 	badPayload := base64.StdEncoding.EncodeToString([]byte("bad-payload-too-short"))
 	raw, _ := json.Marshal(badPayload)
-	_, err := handleChutesChunk(raw, make([]byte, 32))
+	_, err := DecryptChutesChunkEvent(raw, make([]byte, 32))
 	if err == nil {
 		t.Fatal("expected error for bad ciphertext")
 	}
-	t.Logf("handleChutesChunk decrypt fail: %v", err)
+	t.Logf("DecryptChutesChunkEvent decrypt fail: %v", err)
 }
 
 func TestRelayNonStreamChutes_ReadError_ReturnsRelayFailed(t *testing.T) {
@@ -580,5 +581,121 @@ func TestRelayNonStreamChutes_RejectsOversizeBlob(t *testing.T) {
 	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
+	}
+}
+
+func TestChutesMixedStreamEvents(t *testing.T) {
+	s, err := NewChutesSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Zero()
+	init, key := simulateServerStreamInit(t, s)
+	defer clear(key)
+	prefix := strings.TrimSuffix(buildChutesSSE(t, init, key, []string{"data: {\"id\":\"first\"}\n\n"}), "data: [DONE]\n\n")
+	mixed, err := encryptStreamChunkChutes([]byte("data: forbidden\n\n"), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`{"usage":{},"e2e_error":"private"}`,
+		`{"usage":{},"E2E_ERROR":"private"}`,
+		`{"usage":{},"e2e_error":null}`,
+		`{"usage":{},"u\u0073age":{}}`,
+		`{"usage":null}`,
+		`{"usage":{"completion_tokens":"x"}}`,
+		`{"usage":{"completion_tokens":null}}`,
+		`{"e2e_init":"` + init + `","e2e_error":"private"}`,
+		`{"e2e":"` + base64.StdEncoding.EncodeToString(mixed) + `","e2e_error":"private"}`,
+	} {
+		for _, start := range []string{"", prefix} {
+			w := httptest.NewRecorder()
+			stats, err := RelayStreamChutes(t.Context(), slog.Default(), w, strings.NewReader(start+"data: "+bad+"\n\ndata: [DONE]\n\n"), s)
+			if !errors.Is(err, ErrDecryptionFailed) || stats.EndMarkerSeen || strings.Contains(err.Error(), "private") {
+				t.Error("accepted ambiguous Chutes event or exposed diagnostic")
+			}
+			WriteRelayError(w, err)
+			out := w.Body.String()
+			if strings.Contains(out, "forbidden") || strings.Contains(out, "private") || strings.Contains(out, "[DONE]") || start == "" && out != "" || start != "" && (!strings.Contains(out, "first") || !strings.Contains(out, "event: error")) {
+				t.Error("wrong client output after mixed event")
+			}
+		}
+	}
+}
+
+func TestChutesStreamCompletion(t *testing.T) {
+	s, err := NewChutesSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Zero()
+	init, key := simulateServerStreamInit(t, s)
+	defer clear(key)
+	const done = "data: [DONE]\n\n"
+	const usage = "data: {\"usage\":{}}\n\n"
+	for _, tc := range []struct {
+		name       string
+		inner      []string
+		tail       string
+		fail, seen bool
+	}{
+		{"clean EOF", nil, "", false, false},
+		{"outer", nil, done + ": ok\r\n", false, true},
+		{"split inner", []string{"da", "ta:[DO", "NE]\r", "\n\n"}, usage, false, true},
+		{"both", []string{done}, usage + done, false, true},
+		{"outer error", nil, "event: error\r" + usage + done, true, false},
+		{"late error", []string{done}, done + "data: {\"e2e_error\":\"private\"}\n", true, true},
+		{"unterminated data before outer", []string{"data: invalid"}, done, true, true},
+		{"duplicate outer", nil, done + done, true, true},
+		{"nested split", []string{"data: {\"delta\":", "{}", "}\n\n"}, done, false, true},
+		{"invalid split", []string{"data: ", "{}", "{}\n\n"}, done, true, false},
+		{"inner JSON error", []string{"data: {\"error\":\"private\"}\n\n"}, done, true, false},
+		{"inner null error", []string{"data: {\"error\":null}\n\n"}, done, true, false},
+		{"missing separator", []string{"data: {}\n"}, done, false, true},
+		{"missing separator before error", []string{"data: {}\n"}, "event: error\n", true, false},
+		{"inner error", []string{"eve", "nt: error\ndata: private\n\n"}, done, true, false},
+		{"inner tail", []string{done + "data: private\n\n"}, done, true, true},
+		{"pending inner", []string{"data: priv"}, "event: error\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := strings.TrimSuffix(buildChutesSSE(t, init, key, append([]string{"data: {\"id\":\"first\"}\n\n"}, tc.inner...)), done) + tc.tail
+			w := httptest.NewRecorder()
+			stats, err := RelayStreamChutes(t.Context(), slog.Default(), w, strings.NewReader(input), s)
+			if tc.fail && (!errors.Is(err, ErrRelayFailed) || errors.Is(err, ErrDecryptionFailed)) || !tc.fail && err != nil {
+				t.Fatal("wrong completion result")
+			}
+			WriteRelayError(w, err)
+			out := w.Body.String()
+			if strings.Contains(out, "{}\ndata: [DONE]") || strings.Contains(out, "{}\nevent: error") {
+				t.Error("terminal event joined previous data")
+			}
+			wantMarkers := 0
+			if tc.seen && !tc.fail {
+				wantMarkers = 1
+			}
+			if stats.EndMarkerSeen != tc.seen || strings.Count(out, "[DONE]") != wantMarkers || strings.Contains(out, "priv") || !strings.Contains(out, "first") || strings.Contains(out, "event: error") != tc.fail {
+				t.Error("wrong marker, content or failure delivery")
+			}
+		})
+	}
+}
+
+func TestChutesDefersFailureSeparator(t *testing.T) {
+	s, err := NewChutesSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Zero()
+	init, key := simulateServerStreamInit(t, s)
+	defer clear(key)
+	body := strings.TrimSuffix(buildChutesSSE(t, init, key, []string{"data: {}\n"}), "data: [DONE]\n\n") + "data: {\"e2e_error\":\"private\"}\n"
+	w := httptest.NewRecorder()
+	_, err = RelayStreamChutes(t.Context(), slog.Default(), w, strings.NewReader(body), s)
+	if !errors.Is(err, ErrDecryptionFailed) || w.Body.String() != "data: {}\n" {
+		t.Fatal("relay wrote after detecting failure before invalidation")
+	}
+	WriteRelayError(w, err)
+	if !strings.Contains(w.Body.String(), "\n\nevent: error\n") {
+		t.Error("error requires a separate event")
 	}
 }

@@ -1814,3 +1814,62 @@ func TestChatProbeNestedLogprobs(t *testing.T) {
 		}
 	}
 }
+
+func TestChutesProbeEventsAndCompletion(t *testing.T) {
+	session, err := e2ee.NewChutesSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Zero()
+	raw, err := base64.StdEncoding.DecodeString(session.MLKEMClientPubKeyBase64())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := mlkem.NewEncapsulationKey768(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, ct := pk.Encapsulate()
+	defer clear(secret)
+	key := deriveStreamKeyForTest(t, secret, ct)
+	defer clear(key)
+	init := fmt.Sprintf(`"e2e_init":%q`, base64.StdEncoding.EncodeToString(ct))
+	chunk := fmt.Sprintf(`"e2e":%q`, base64.StdEncoding.EncodeToString(encryptChunkForTest(t, []byte(`{"choices":[]}`), key)))
+	for _, tc := range []struct {
+		name, inner, tail string
+		fail              bool
+	}{
+		{"clean EOF", "", "", false},
+		{"both", "data:[DONE]\n\n", "data: [DONE]\n\n", false},
+		{"outer error", "", "event: error\ndata: {\"usage\":{}}\n\ndata: [DONE]\n\n", true},
+		{"late error", "data: [DONE]\n\n", "data: [DONE]\n\ndata: {\"e2e_error\":\"private\"}\n", true},
+		{"nested split", "data: {\"delta\":|{}|}\n\n", "", false},
+		{"invalid split", "data: |{}|{}\n\n", "", true},
+		{"inner JSON error", "data: {\"error\":\"private\"}\n\n", "data: [DONE]\n\n", true},
+		{"inner tail", "data: [DONE]\n\ndata: {}\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			body.WriteString("data: {" + init + "}\n\n")
+			for _, part := range append([]string{"data: {}\n\n"}, strings.Split(tc.inner, "|")...) {
+				if part == "" {
+					continue
+				}
+				fmt.Fprintf(&body, "data: {\"e2e\":%q}\n\n", base64.StdEncoding.EncodeToString(encryptChunkForTest(t, []byte(part), key)))
+			}
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body.String() + tc.tail))}
+			result := verifyChutesProbe(resp, session, "", slog.Default())
+			if (result.Err != nil) != tc.fail || tc.fail && (result.Detail != "" || strings.Contains(result.Err.Error(), "private")) {
+				t.Error("incorrect probe result")
+			}
+		})
+	}
+	for _, mixed := range []string{init, chunk, `"usage":{}`} {
+		body := "data: {" + init + "}\n\ndata: {" + chunk + "}\n\ndata: {" + mixed + ",\"e2e_error\":\"private\"}\n\ndata: [DONE]\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+		result := verifyChutesProbe(resp, session, "", slog.Default())
+		if result.Err == nil || !strings.Contains(result.Err.Error(), "parse SSE event") || strings.Contains(result.Err.Error(), "private") {
+			t.Error("probe accepted mixed event or exposed its contents")
+		}
+	}
+}

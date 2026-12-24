@@ -93,7 +93,7 @@ Chutes runs multiple confidential compute instances per model. The proxy uses a 
 3. Verifies the TDX quote and REPORTDATA binding: `sha256(nonce_hex + e2e_pubkey_base64)` is placed in REPORTDATA.
 4. Performs ML-KEM-768 key encapsulation to derive a shared secret.
 5. Encrypts the request body with ChaCha20-Poly1305.
-6. Decrypts the streaming response with the same shared secret.
+6. Derives a separate stream key from the ML-KEM ciphertext in `e2e_init` and decrypts each response chunk.
 
 Nonces are managed by a pool per instance to avoid repeated evidence fetches on every request. Failed instances are tracked for failover across the multi-instance deployment.
 

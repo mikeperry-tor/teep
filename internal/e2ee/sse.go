@@ -163,7 +163,9 @@ func newSSEScanner(body io.Reader, remaining int64) (scanner *bufio.Scanner, cle
 // WriteSSEError writes an SSE error event and flushes. Used when streaming
 // has already started and we can't use http.Error.
 func WriteSSEError(w http.ResponseWriter, flusher http.Flusher, msg string) {
-	fmt.Fprintf(w, "event: error\ndata: {\"error\":{\"message\":%q,\"type\":\"decryption_error\"}}\n\n", msg)
+	// Separate the diagnostic from any unfinished event only after the
+	// caller has classified the failure and invalidated stale authorization.
+	fmt.Fprintf(w, "\n\nevent: error\ndata: {\"error\":{\"message\":%q,\"type\":\"decryption_error\"}}\n\n", msg)
 	flusher.Flush()
 }
 

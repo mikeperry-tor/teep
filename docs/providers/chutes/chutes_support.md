@@ -356,13 +356,29 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     `kemCiphertext(1088) || nonce(12) || ciphertext || tag(16)`, sent as
     `Content-Type: application/octet-stream` to `POST /e2e/invoke`.
   - **Streaming response decryption (`RelayStreamChutes`):** Reads SSE `data:`
-    JSON events containing `e2e_init`, `e2e`, `usage`, or `e2e_error`, ending
-    with `data: [DONE]`. `e2e_init` carries a base64 1088-byte ML-KEM-768
+    JSON events containing `e2e_init`, `e2e`, `usage`, or `e2e_error`. `e2e_init` carries a base64 1088-byte ML-KEM-768
     ciphertext encapsulated to `e2e_response_pk`; teep decapsulates and derives
     the 32-byte `streamKey` with HKDF-SHA256 (`salt = ct[:16]`,
     `info = "e2e-stream-v1"`). Each `e2e` event carries base64
     `nonce(12) || ciphertext || tag(16)` decrypted with ChaCha20-Poly1305
     (stream chunks are not gzipped) and written as plaintext SSE to the client.
+    The relay and probe require exactly one recognized member per data
+    object. They reject duplicate, case-variant, null or mixed event
+    members before processing the event. A usage event cannot hide an
+    outer `e2e_error` member. Additional metadata may accompany a valid member.
+    The relay and probe read decrypted SSE lines across chunk boundaries.
+    They accept clean EOF without a marker. Either stream can carry
+    `data: [DONE]`. After each marker, only bounded blank lines and
+    comments may follow in that stream. The relay records an observed
+    marker even if a later check or write fails. It forwards one marker
+    only after it decrypts at least one chunk and both streams finish
+    successfully with a marker in at least one stream. Generated markers and errors start separate events.
+    Each decrypted SSE data line must contain a JSON object or the
+    end marker. A top-level `error` member in a decrypted object
+    (including null), an explicit
+    `event: error`, invalid trailing data or a read failure prevents
+    confirmation. These framing failures alone
+    do not trigger a retry or invalidate the cached report or nonce pool.
     An `e2e` event before `e2e_init`, an unparseable event, or an `e2e_error`
     event fails with `e2ee.ErrDecryptionFailed`; teep logs the length of the
     raw JSON `e2e_error` value, not its text. Plaintext `usage` events are
@@ -378,11 +394,14 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     decapsulation key bytes.
   - **Standalone probe (`testE2EEChutes` in
     [`internal/verify/e2ee.go`](../../../internal/verify/e2ee.go)):** Sends a
-    single streaming chat request to `{base_url}/e2e/invoke` with
-    `Connection: close`, requires `e2e_init` and at least one decrypted `e2e`
-    chunk with valid JSON (or `[DONE]` / empty separator), and records
-    cleartext `usage` counts and bounded non-standard response header names
-    (never values) in the factor detail.
+    single streaming chat request to `{base_url}/e2e/invoke`. The probe
+    retires its [private connection pool](../../transport/README.md#request-and-response-ownership)
+    after response cleanup or a send failure. It requires `e2e_init`
+    and at least one decrypted `e2e` chunk. The probe validates JSON
+    on complete lines across chunks and accepts empty separators and
+    `[DONE]`. The factor detail counts decrypted chunks, any
+    cleartext `usage` events, and bounded non-standard response header
+    names (never values).
 
 ## Measurement pins, factor enforcement, and applicability
 

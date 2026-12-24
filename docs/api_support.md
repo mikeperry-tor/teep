@@ -436,25 +436,29 @@ key-retirement recovery is unsupported. See [NEAR routing and limitations](provi
 
 ### Chutes
 
-**Upstream:** `https://llm.chutes.ai` for inference, `https://api.chutes.ai` for attestation and instance discovery.
+Teep sends encrypted inference to `https://api.chutes.ai/e2e/invoke`.
+The platform API also handles attestation and instance discovery.
+Inference with E2EE disabled uses `https://llm.chutes.ai`.
 
 **E2EE protocol:** ML-KEM-768 (post-quantum KEM) + ChaCha20-Poly1305 (full-body encryption).
 
-**Connection model:** Standard TLS. E2EE encrypts the entire HTTP body as a single binary blob — no field-level dispatch.
+**Connection model:** Standard TLS. Chutes encrypts each request and non-streaming response as one binary blob. Streaming responses use separate encrypted chunks.
 
-| Endpoint | Upstream Path | E2EE | Notes |
+| Endpoint | `X-E2E-Path` | E2EE | Notes |
 |---|---|---|---|
 | Chat completions | `/v1/chat/completions` | Yes | Full-body encryption; streaming via `e2e_init` + `e2e` SSE events |
 | Embeddings | `/v1/embeddings` | Yes | Full-body encryption; same protocol as chat |
 
-**E2EE field coverage:** Because Chutes encrypts the entire request and response body as a single AEAD ciphertext, there are **no field-level gaps**. All request fields (messages, tools, parameters) and all response fields (content, tool_calls, logprobs, refusal) are encrypted by construction. Adding new OpenAI API fields requires zero changes to the encryption layer.
+Chutes encrypts all JSON request body fields, including tool definitions
+and arguments. The platform can read the routing headers listed in the
+[Chutes guide](providers/chutes/chutes_support.md).
+The model response content is encrypted. Outer SSE fields, including usage
+and error events, remain visible. See [stream completion](providers/chutes/chutes_support.md).
 
 **Wire format:**
 - Request: `[KEM_CT(1088) || nonce(12) || gzip(JSON) ciphertext || tag(16)]`, sent as `Content-Type: application/octet-stream`
 - Response (streaming): `e2e_init` SSE event carries KEM ciphertext for response key derivation; `e2e` SSE events carry per-chunk ChaCha20-Poly1305 ciphertext
 - Response (non-streaming): Same full-body AEAD scheme as request
-
-**Not encrypted:** `usage` SSE events (token counts) are plaintext. This is acceptable — usage metadata is not user data.
 
 ---
 
@@ -654,10 +658,10 @@ The gateway encrypts each response field to the supplied public key with a fresh
 | Encryption scope | Per-field (requests; most responses) | Per-field (`messages[].content` only) | Full-body | Full-body |
 | Key exchange | ECDH (Ed25519→X25519) | ECDH (secp256k1) | ML-KEM-768 (post-quantum) | HPKE X25519 (RFC 9180) |
 | Symmetric cipher | XChaCha20-Poly1305 | AES-256-GCM | ChaCha20-Poly1305 | AES-256-GCM |
-| E2EE headers | `X-Signing-Algo`, `X-Client-Pub-Key`, `X-Encryption-Version`, `X-Encrypt-All-Fields` | `X-Venice-TEE-Client-Pub-Key`, `X-Venice-TEE-Model-Pub-Key`, `X-Venice-TEE-Signing-Algo` | None (body-level AEAD) | `Ehbp-Encapsulated-Key` (request), `Ehbp-Response-Nonce` (response) |
+| E2EE headers | `X-Signing-Algo`, `X-Client-Pub-Key`, `X-Encryption-Version`, `X-Encrypt-All-Fields` | `X-Venice-TEE-Client-Pub-Key`, `X-Venice-TEE-Model-Pub-Key`, `X-Venice-TEE-Signing-Algo` | `X-Chute-Id`, `X-Instance-Id`, `X-E2E-Nonce`, `X-E2E-Stream`, `X-E2E-Path` | `Ehbp-Encapsulated-Key` (request), `Ehbp-Response-Nonce` (response) |
 | Request encryption | All sensitive JSON fields | `messages[].content` | Entire body (gzipped) | Entire body (chunked EHBP frames) |
-| Response encryption | Selected sensitive fields encrypted (chat text/tool-call payloads/logprobs tokens, embeddings vectors, rerank document text and `results[].relevance_score`, image `b64_json`/`revised_prompt`); structural and numeric metadata plaintext; score `data[].score` currently plaintext (known upstream NearAI limitation) | `choices[].delta.content` in SSE chunks | Entire SSE chunks | Entire body (chunked EHBP frames) |
-| Field coverage | Broad sensitive-field coverage with `X-Encrypt-All-Fields: true`; metadata fields (IDs, indexes, roles, finish reasons, usage counters, `/v1/score` `data[].score`) remain plaintext | `messages[].content` (request); `choices[].delta.content` (response) | Complete — all fields encrypted by construction | Complete — all fields encrypted by construction |
+| Response encryption | Selected sensitive fields encrypted (chat text/tool-call payloads/logprobs tokens, embeddings vectors, rerank document text and `results[].relevance_score`, image `b64_json`/`revised_prompt`); structural and numeric metadata plaintext; score `data[].score` currently plaintext (known upstream NearAI limitation) | `choices[].delta.content` in SSE chunks | Encrypted model chunks, plaintext outer SSE fields | Entire body (chunked EHBP frames) |
+| Field coverage | Broad sensitive-field coverage with `X-Encrypt-All-Fields: true`; metadata fields (IDs, indexes, roles, finish reasons, usage counters, `/v1/score` `data[].score`) remain plaintext | `messages[].content` (request); `choices[].delta.content` (response) | All request and model content fields, excluding outer SSE metadata | Complete — all fields encrypted by construction |
 | New field coverage | Requires explicit code change per field | Requires explicit code change per field | Automatic — new fields covered by construction | Automatic — new fields covered by construction |
 | Streaming | `stream=true` forced; relay decrypts SSE | `stream=true` forced; relay decrypts SSE | `e2e_init` + `e2e` SSE events; relay decrypts chunks | EHBP decrypts body to plaintext SSE; relay forwards decrypted stream |
 | Post-quantum | No | No | Yes (ML-KEM-768) | No |

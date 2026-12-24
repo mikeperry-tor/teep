@@ -25,14 +25,15 @@ import (
 // the new request's response key.
 type recoveringChutesEncryptor struct {
 	*chutes.E2EE
-	t     *testing.T
-	calls int
-	reply chan string
+	t          *testing.T
+	calls      int
+	failBuilds int
+	reply      chan string
 }
 
 func (e *recoveringChutesEncryptor) EncryptRequest(body []byte, raw *attestation.RawAttestation, endpoint e2ee.EndpointType) (e2ee.EncryptResult, error) {
 	e.calls++
-	if e.calls <= chutesMaxAttempts {
+	if e.calls <= e.failBuilds {
 		return e2ee.EncryptResult{}, errors.New("test body build failure")
 	}
 	result, err := e.E2EE.EncryptRequest(body, raw, endpoint)
@@ -83,7 +84,7 @@ func TestChutesOuterRetryConfirmsSuccess(t *testing.T) {
 		defer model.Zero()
 		key := model.MLKEMClientPubKeyBase64()
 		s, prov, _, _ := newChutesKeyMissTestServer(t, &mockAttester{}, &mockE2EEMaterialFetcher{}, key)
-		enc := &recoveringChutesEncryptor{E2EE: chutes.NewE2EE(), t: t, reply: make(chan string, 1)}
+		enc := &recoveringChutesEncryptor{E2EE: chutes.NewE2EE(), failBuilds: chutesMaxAttempts, t: t, reply: make(chan string, 1)}
 		prov.Encryptor = enc
 		prov.E2EEMaterialFetcher = &countingPool{key: key}
 		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +103,53 @@ func TestChutesOuterRetryConfirmsSuccess(t *testing.T) {
 		outcome := s.stats.getModelStats(prov.Name, "model").exchange.snapshot()[attestation.FactorE2EEUsable]
 		if !confirmed || outcome != (exchangeCounts{Passed: 1}) || s.stats.lastSuccessAt.Load() == 0 {
 			t.Error("successful retry retained failed attempt status")
+		}
+	})
+}
+
+type framingPool struct {
+	countingPool
+	failed, invalidated bool
+}
+
+func (p *framingPool) MarkFailed(_, _ string) { p.failed = true }
+func (p *framingPool) Invalidate(string)      { p.invalidated = true }
+
+func TestChutesTrailingErrorRetainsPublication(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		model, err := e2ee.NewChutesSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Zero()
+		key := model.MLKEMClientPubKeyBase64()
+		s, prov, _, publication := newChutesKeyMissTestServer(t, &mockAttester{}, &mockE2EEMaterialFetcher{}, key)
+		enc := &recoveringChutesEncryptor{E2EE: chutes.NewE2EE(), t: t, reply: make(chan string, 1)}
+		prov.Encryptor = enc
+		pool := &framingPool{countingPool: countingPool{key: key}}
+		prov.E2EEMaterialFetcher = pool
+		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, (<-enc.reply)+"event: error\ndata: private\n\n")
+		})).URL
+		prov.Preparer = chutes.NewPreparer(prov.APIKey, prov.BaseURL)
+		req := httptest.NewRequest(http.MethodPost, "https://proxy.example/v1/chat/completions", strings.NewReader(`{"model":"chutes:model","stream":true,"messages":[{"role":"user","content":"test"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := newInferenceRecorder()
+		confirmed := false
+		s.endpointHandler(&chatEndpoint, func(_ *attestation.VerificationReport, encrypted bool) { confirmed = encrypted })(rec, req)
+
+		out := rec.Body.String()
+		if !strings.Contains(out, "event: error") || strings.Contains(out, "[DONE]") || strings.Contains(out, "private") || !strings.Contains(out, `"choices":[]`) {
+			t.Error("unexpected client output")
+		}
+		if enc.calls != 1 || pool.failed || pool.invalidated || !s.reportPublicationCurrent(providerModelKey{prov.Name, "model"}, publication) {
+			t.Error("framing error retried or invalidated authorization")
+		}
+		outcome := s.stats.getModelStats(prov.Name, "model").exchange.snapshot()[attestation.FactorE2EEUsable]
+		if confirmed || outcome.Passed != 0 || s.stats.lastSuccessAt.Load() != 0 {
+			t.Error("framing error confirmed success")
 		}
 	})
 }
