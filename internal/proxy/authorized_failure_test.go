@@ -32,7 +32,7 @@ func authorizedFailureFixture(t *testing.T, upstream *httptest.Server, private *
 	if err != nil {
 		t.Fatal(err)
 	}
-	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+	prov := &provider.Provider{Name: "tinfoil_v3_cloud", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 	key, err := route.AuthorizationKey(prov, "model")
 	if err != nil {
 		t.Fatal(err)

@@ -63,6 +63,7 @@ func New(
 		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestVenice
 		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
@@ -94,6 +95,7 @@ func New(
 		p.ACISessions = false
 		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
+		p.AllowAuthorizedRetry = true
 		p.ValidateModel = nearroute.ValidateModel
 		p.ReportRoute = provider.ReportRouteEstablished
 		if _, err := nearroute.ParseOrigin(cp.BaseURL); err != nil {
@@ -135,6 +137,7 @@ func New(
 		p.ACISessions = false
 		p.UnprobedModels = nearroute.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyNearModel
+		p.AllowAuthorizedRetry = true
 		p.RoutesByModelKey = true
 		p.ValidateModel = nearroute.ValidateModel
 		p.ReportRoute = provider.ReportRouteStatic
@@ -174,6 +177,7 @@ func New(
 		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestACIv2
 		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
@@ -204,6 +208,7 @@ func New(
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = phalacloud.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyACIv2
+		p.AllowAuthorizedRetry = true
 		p.ACISessions = true
 		u, err := url.Parse(cp.BaseURL)
 		if err != nil || u.Scheme == "" || u.Host == "" {
@@ -253,6 +258,7 @@ func New(
 		p.RouterEvidence = false
 		p.E2EETest = provider.E2EETestChutes
 		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
 		p.ReportRoute = provider.ReportRouteResolve
@@ -285,6 +291,7 @@ func New(
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
+		p.AllowAuthorizedRetry = true
 		p.SEVCertsFromProvider = true
 		p.ChatPath = "/v1/chat/completions"
 		p.EmbeddingsPath = "/v1/embeddings"
@@ -322,6 +329,7 @@ func New(
 		p.ReportRoute = provider.ReportRouteResolve
 		p.UnprobedModels = tinfoil.UnprobedKind
 		p.AuthorizationKey = provider.AuthorizationKeyEHBP
+		p.AllowAuthorizedRetry = true
 		p.SEVCertsFromProvider = true
 		resolver := tinfoil.NewDirectResolver(cp.APIKey, offline)
 		p.BaseURL = tinfoil.DefaultBaseURL // fallback for model discovery

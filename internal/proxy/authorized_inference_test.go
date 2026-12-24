@@ -99,7 +99,7 @@ func TestAuthorizedEHBPConcurrentHTTP2(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 		key, err := route.AuthorizationKey(prov, "model")
 		if err != nil {
 			t.Fatal(err)
@@ -245,7 +245,7 @@ func TestAuthorizedReportLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.providers = map[string]*provider.Provider{"neardirect": {Name: "neardirect", AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, UsesTLSBinding: true, StaticRoute: route, Attester: neardirect.NewAttester(route.BaseURL(), "test")}}
+	server.providers = map[string]*provider.Provider{"neardirect": {Name: "neardirect", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyNearModel, ReportRoute: provider.ReportRouteEstablished, UsesTLSBinding: true, StaticRoute: route, Attester: neardirect.NewAttester(route.BaseURL(), "test")}}
 	loadTestAuthorization(t, server.authorizations, key, value)
 	req := httptest.NewRequest(http.MethodGet, "https://proxy.test/report?provider=neardirect&model=model", http.NoBody)
 	rec := newInferenceRecorder()
@@ -354,7 +354,7 @@ func TestAuthorizedDecryptFailureRequiresFreshAuthorization(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
+		prov := &provider.Provider{Name: "tinfoil_v3_cloud", AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyEHBP, SEVCertsFromProvider: true, E2EEKeyBinding: provider.E2EEKeyBoundByGateway, RouterEvidence: true, BaseURL: upstream.URL, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: tinfoil.NewE2EE(), Preparer: tinfoil.NewPreparer("test")}
 		key, err := route.AuthorizationKey(prov, "model")
 		if err != nil {
 			t.Fatal(err)

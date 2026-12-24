@@ -244,6 +244,10 @@ type Provider struct {
 	// TLS-binding provider checks. The zero value accepts no key.
 	AuthorizationKey AuthorizationKeyKind
 
+	// AllowAuthorizedRetry permits one retry in the shared inference loop
+	// for the proxy and standalone verification. It does not control invalidation.
+	AllowAuthorizedRetry bool
+
 	// RoutesByModelKey states that the gateway routes a request by the
 	// attested model key, also with E2EE off: the authorization checks the
 	// key, and HTTP 421 on chat completions is a stale-key rejection.

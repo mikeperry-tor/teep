@@ -276,7 +276,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, phase.RetryConnectionFailure(ctx, err), err
+		return nil, prov.AllowAuthorizedRetry && phase.RetryConnectionFailure(ctx, err), err
 	}
 	defer func() { resp.Body.Close() }()
 	rejected, err := standaloneKeyRejection(resp, opts, prov.E2EE)
@@ -284,7 +284,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		return nil, false, err
 	}
 	if rejected {
-		return nil, prov.E2EE, &standaloneKeyRejectionError{sessions: prov.ACISessions}
+		return nil, prov.AllowAuthorizedRetry && prov.E2EE, &standaloneKeyRejectionError{sessions: prov.ACISessions}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, false, standaloneInferenceError(resp, encrypted.EHBP, opts.Provider.APIKey)

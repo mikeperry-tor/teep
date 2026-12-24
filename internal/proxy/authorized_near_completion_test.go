@@ -121,7 +121,7 @@ func nearCompletionAuthorization(t *testing.T, name, origin, fp string) (*Server
 		t.Fatal(err)
 	}
 	defer clear(private)
-	prov := &provider.Provider{Name: name, AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: name == "nearcloud", BaseURL: origin, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: neardirect.NewE2EE(), Preparer: neardirect.NewPreparer("test"), Attester: &mockAttester{err: errors.New("unexpected re-attestation")}}
+	prov := &provider.Provider{Name: name, AllowAuthorizedRetry: true, AuthorizationKey: provider.AuthorizationKeyNearModel, RoutesByModelKey: name == "nearcloud", BaseURL: origin, StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: neardirect.NewE2EE(), Preparer: neardirect.NewPreparer("test"), Attester: &mockAttester{err: errors.New("unexpected re-attestation")}}
 	if name == "nearcloud" {
 		prov.Preparer = nearcloud.NewPreparer("test")
 	}

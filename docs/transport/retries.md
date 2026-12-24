@@ -15,6 +15,12 @@ Teep runs inference through two proxy paths with different retry behavior:
   enabled retries in that loop; Venice, NanoGPT, and Chutes without E2EE make a
   single attempt and do not retry inference.
 
+The registry sets `AllowAuthorizedRetry` for each provider. The shared
+loop requires this permission for both connection failures and key
+rejections. A recognized rejection removes only the authorization
+generation that the request used, even when the loop cannot retry.
+The report-cache relay has its own retry policy.
+
 An HTTP error alone does not prove that the provider did not process inference.
 
 ## Provider summary

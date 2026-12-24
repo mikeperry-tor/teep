@@ -16,6 +16,7 @@ import (
 // provider name.
 type capabilities struct {
 	key          provider.AuthorizationKeyKind
+	retry        bool
 	routesByKey  bool
 	aciSessions  bool
 	validates    bool
@@ -32,10 +33,10 @@ var wantCapabilities = map[string]capabilities{
 	"venice":           {validates: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"nanogpt":          {keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"chutes":           {inapplicable: chutesProvider.InapplicableFactors()},
-	"neardirect":       {key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},
-	"nearcloud":        {key: provider.AuthorizationKeyNearModel, routesByKey: true, validates: true, reportRoute: provider.ReportRouteStatic, inapplicable: attestation.DefaultInapplicableFactors()},
-	"phalacloud":       {key: provider.AuthorizationKeyACIv2, aciSessions: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
-	"tinfoil_v3_cloud": {key: provider.AuthorizationKeyEHBP, sevFromProv: true, keyBinding: provider.E2EEKeyBoundByGateway, router: true, inapplicable: tinfoil.InapplicableFactors()},
+	"neardirect":       {retry: true, key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},
+	"nearcloud":        {retry: true, key: provider.AuthorizationKeyNearModel, routesByKey: true, validates: true, reportRoute: provider.ReportRouteStatic, inapplicable: attestation.DefaultInapplicableFactors()},
+	"phalacloud":       {retry: true, key: provider.AuthorizationKeyACIv2, aciSessions: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
+	"tinfoil_v3_cloud": {retry: true, key: provider.AuthorizationKeyEHBP, sevFromProv: true, keyBinding: provider.E2EEKeyBoundByGateway, router: true, inapplicable: tinfoil.InapplicableFactors()},
 }
 
 // testKeyPolicy is the key policy that construction sets for the named
@@ -59,7 +60,7 @@ func testCapabilityProvider(name string) *provider.Provider {
 		c = wantCapabilities["tinfoil_v3_cloud"]
 		c.router, c.keyBinding = false, provider.E2EEKeyBoundByModel
 	}
-	return &provider.Provider{Name: name, AuthorizationKey: c.key, RoutesByModelKey: c.routesByKey, ACISessions: c.aciSessions,
+	return &provider.Provider{Name: name, AuthorizationKey: c.key, AllowAuthorizedRetry: c.retry, RoutesByModelKey: c.routesByKey, ACISessions: c.aciSessions,
 		SEVCertsFromProvider: c.sevFromProv, E2EEKeyBinding: c.keyBinding, RouterEvidence: c.router, Inapplicable: c.inapplicable}
 }
 
@@ -67,6 +68,7 @@ func testCapabilityProvider(name string) *provider.Provider {
 // named provider (SEE: testCapabilityProvider) and keeps its other fields.
 func setTestCapabilities(prov *provider.Provider, name string) {
 	c := testCapabilityProvider(name)
+	prov.AllowAuthorizedRetry = c.AllowAuthorizedRetry
 	prov.Name, prov.AuthorizationKey, prov.RoutesByModelKey, prov.ACISessions = c.Name, c.AuthorizationKey, c.RoutesByModelKey, c.ACISessions
 	prov.SEVCertsFromProvider, prov.E2EEKeyBinding, prov.RouterEvidence, prov.Inapplicable = c.SEVCertsFromProvider, c.E2EEKeyBinding, c.RouterEvidence, c.Inapplicable
 }
@@ -86,10 +88,10 @@ func TestConstructionSetsCapabilities(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := capabilities{key: p.AuthorizationKey, routesByKey: p.RoutesByModelKey, aciSessions: p.ACISessions,
+			got := capabilities{retry: p.AllowAuthorizedRetry, key: p.AuthorizationKey, routesByKey: p.RoutesByModelKey, aciSessions: p.ACISessions,
 				validates: p.ValidateModel != nil, reportRoute: p.ReportRoute, sevFromProv: p.SEVCertsFromProvider,
 				keyBinding: p.E2EEKeyBinding, router: p.RouterEvidence}
-			if got.key != want.key || got.routesByKey != want.routesByKey || got.aciSessions != want.aciSessions ||
+			if got.retry != want.retry || got.key != want.key || got.routesByKey != want.routesByKey || got.aciSessions != want.aciSessions ||
 				got.validates != want.validates || got.reportRoute != want.reportRoute || got.sevFromProv != want.sevFromProv ||
 				got.keyBinding != want.keyBinding || got.router != want.router {
 				t.Errorf("capabilities = %+v, want %+v", got, want)
@@ -115,7 +117,7 @@ func TestCapabilityZeroValues(t *testing.T) {
 		t.Error("a provider without a key kind accepted a key")
 	}
 	var p provider.Provider
-	if p.ACISessions || p.RoutesByModelKey || p.SEVCertsFromProvider || p.ValidateModel != nil ||
+	if p.AllowAuthorizedRetry || p.ACISessions || p.RoutesByModelKey || p.SEVCertsFromProvider || p.ValidateModel != nil ||
 		p.ReportRoute != provider.ReportRouteResolve {
 		t.Error("a zero provider has a capability")
 	}

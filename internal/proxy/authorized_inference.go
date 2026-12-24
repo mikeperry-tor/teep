@@ -149,6 +149,7 @@ func (s *Server) authorizedRoundtrip(ctx context.Context, input *authorizedReque
 	result, err := tlsct.RunInferenceAttempts(logical, func(attemptCtx context.Context) (authorizedResponse, bool, error) {
 		attempts++
 		result, retry, err := s.authorizedAttempt(attemptCtx, input, &suite)
+		retry = retry && input.provider.AllowAuthorizedRetry
 		if retry && attempts < 2 && attemptCtx.Err() == nil {
 			lastRetry = result.retryReason
 			s.logAuthorizedRetry(attemptCtx, input, &result, attempts, err)

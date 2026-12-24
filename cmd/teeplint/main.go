@@ -1069,6 +1069,7 @@ func checkProviderConstruction(r *result, providers []string) {
 	checkRegistryFieldAssignment(r, fd, providers, "RouterEvidence")
 	checkRegistryFieldAssignment(r, fd, providers, "UnprobedModels")
 	checkRegistryFieldAssignment(r, fd, providers, "AuthorizationKey")
+	checkRegistryFieldAssignment(r, fd, providers, "AllowAuthorizedRetry")
 	checkRegistryFieldAssignment(r, fd, providers, "RoutesByModelKey")
 	checkRegistryFieldAssignment(r, fd, providers, "ACISessions")
 	checkRegistryFieldAssignment(r, fd, providers, "ReportRoute")

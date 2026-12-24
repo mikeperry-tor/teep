@@ -15,6 +15,14 @@ A pending `e2ee_usable` result does not prevent its own probe. If the test
 cannot run, an enforced `e2ee_usable` fails. Offline verification and replay
 send no chat, even if a replay has no recorded result.
 
+The proxy and standalone verification each make at most one
+[inference attempt](../../transport/retries.md#venice-and-nanogpt),
+even if connection setup fails. The [Venice migration guide](https://docs.venice.ai/guides/features/e2ee-migration)
+specifies HTTP 421 with `e2ee_attestation_stale` for sealed `near-v4`.
+It does not specify a structured stale-key error for the v1 routes
+that teep uses. Teep does not infer key rejection from an HTTP status
+or error text.
+
 ## Discovery and verification
 
 [Model discovery](../../../internal/provider/venice/models.go) lists entries

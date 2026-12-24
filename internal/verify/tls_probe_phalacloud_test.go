@@ -575,6 +575,13 @@ func TestStandalonePhalaCloudV21(t *testing.T) {
 		report.Factors = append(report.Factors,
 			attestation.FactorResult{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
 			attestation.FactorResult{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true})
+		t.Run("no retry", func(t *testing.T) {
+			local := *opts
+			prov := *opts.prov
+			prov.AllowAuthorizedRetry = false
+			local.prov = &prov
+			testProbeRetrySuite(t, &local, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, "2.1")
+		})
 		for _, version := range []string{"2", "2.1"} {
 			t.Run("retry "+version, func(t *testing.T) {
 				testProbeRetrySuite(t, opts, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, version)
@@ -601,6 +608,15 @@ func testProbeRetrySuite(t *testing.T, opts *Options, route provider.ResolvedRou
 	local := *opts
 	local.Offline = true // The local TLS server has no CT proof.
 	result, err := runTLSProbeAttempts(t.Context(), &local, &route, initial, refresh)
+	if !local.prov.AllowAuthorizedRetry {
+		if err != nil || refreshed || gw.calls.Load()-before != 1 || result.e2ee == nil || result.e2ee.Err == nil || !result.report.Blocked() {
+			t.Fatalf("single attempt: calls=%d refresh=%v error=%v", gw.calls.Load()-before, refreshed, err)
+		}
+		if _, ok := errors.AsType[*standaloneKeyRejectionError](result.e2ee.Err); !ok {
+			t.Fatal("missing session rejection")
+		}
+		return
+	}
 	if err != nil || !refreshed || result.e2ee == nil {
 		t.Fatalf("refresh = %v, err = %v", refreshed, err)
 	}
