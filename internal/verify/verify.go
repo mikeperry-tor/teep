@@ -208,6 +208,9 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline),
 		gatewaySources: attestation.NewGatewaySources(ctx.Done(), client, opts.Offline)}
 	report, nrasResult := ev.report(ctx, raw, func() *attestation.E2EETestResult {
+		if opts.pendingVeniceProbe() {
+			return nil
+		}
 		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
 		if e2eeResult != nil && e2eeResult.KeyType == "" {
 			e2eeResult.KeyType = raw.E2EEKeyType()
@@ -220,6 +223,11 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 		return verificationOutcome{}, err
 	}
 
+	if opts.pendingVeniceProbe() {
+		e2eeResult = runVeniceProbe(ctx, opts, raw, report, admission)
+		e2eeResult.KeyType = raw.E2EEKeyType()
+		report.FinalizeE2EEProbe(e2eeResult)
+	}
 	if opts.prov.UsesTLSBinding && !report.Blocked() {
 		admissionNow := opts.VerificationTime
 		if admissionNow.IsZero() {
@@ -366,7 +374,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         prov.UsesTLSBinding && ev.opts.Provider.E2EE,
+		E2EEConfigured:         (prov.UsesTLSBinding && ev.opts.Provider.E2EE) || ev.opts.pendingVeniceProbe(),
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
@@ -791,6 +799,13 @@ func configureAttestationClient(attester provider.Attester, opts *Options, clien
 func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.RawAttestation) *attestation.E2EETestResult {
 	if opts.CapturedE2EE != nil {
 		return opts.CapturedE2EE
+	}
+	if opts.replay && !opts.prov.UsesTLSBinding {
+		// A capture without a signing key has no probe result to restore.
+		if raw.SigningKey == "" {
+			return nil
+		}
+		return &attestation.E2EETestResult{Detail: "replay has no recorded E2EE probe"}
 	}
 	if !nearTLSOnly(opts) && (!opts.prov.UsesTLSBinding || opts.Offline || opts.Provider.APIKey == "") {
 		if opts.capture != nil {

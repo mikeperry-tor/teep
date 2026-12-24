@@ -319,6 +319,25 @@ func (r *VerificationReport) ReportDataBindingPassed() bool {
 	return false
 }
 
+// FinalizeE2EEProbe applies a standalone diagnostic to the merged report.
+// A skipped test can no longer satisfy an enforced requirement.
+func (r *VerificationReport) FinalizeE2EEProbe(result *E2EETestResult) {
+	for i := range r.Factors {
+		f := &r.Factors[i]
+		if f.Name != FactorE2EEUsable || !f.Deferred {
+			continue
+		}
+		next := evalE2EEUsable(&ReportInput{E2EETest: result})[0]
+		f.Status, f.Detail, f.Deferred = next.Status, next.Detail, false
+		if f.Status == Skip && f.Enforced {
+			f.Status = Fail
+			f.Detail += " (enforced)"
+		}
+		r.recomputeCounters()
+		return
+	}
+}
+
 // MarkE2EEUsable updates the e2ee_usable factor to Pass after a successful
 // E2EE roundtrip in the proxy path. Counters are recomputed from the full
 // factor list to avoid desync. This must only be called when E2EE was

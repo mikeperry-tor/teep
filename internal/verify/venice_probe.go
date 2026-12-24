@@ -1,0 +1,56 @@
+package verify
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/provider"
+)
+
+// The standalone diagnostic always encrypts, even when proxy E2EE is off.
+func (o *Options) pendingVeniceProbe() bool {
+	return o.prov.E2EETest == provider.E2EETestVenice && !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
+}
+
+func runVeniceProbe(ctx context.Context, o *Options, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
+	now := o.VerificationTime
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if err := checkVeniceProbe(o.ModelName, raw, report, admission, now); err != nil {
+		slog.WarnContext(ctx, "Venice E2EE probe refused", "reason", err)
+		return &attestation.E2EETestResult{Detail: err.Error()}
+	}
+	return evidenceE2EEOutcome(ctx, o, raw)
+}
+
+func checkVeniceProbe(model string, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime, now time.Time) error {
+	if report.Blocked() {
+		return errors.New("E2EE probe skipped because verification failed")
+	}
+	if model == "" || raw.Model != model || report.Model != model {
+		return errors.New("E2EE probe model mismatch")
+	}
+	if raw.SigningKey == "" || !report.ReportDataBindingPassed() {
+		return errors.New("E2EE probe needs an attested key")
+	}
+	if report.ACIKeysetExpired(now) {
+		return errors.New("E2EE probe needs a current ACI keyset")
+	}
+	if report.BackendFormat == attestation.FormatACI1 {
+		custody := false
+		for _, f := range report.Factors {
+			if f.Name == attestation.FactorACIKeyCustody {
+				custody = f.Status == attestation.Pass
+				break
+			}
+		}
+		if !custody {
+			return errors.New("E2EE probe needs verified ACI key custody")
+		}
+	}
+	return admission.Check(now)
+}

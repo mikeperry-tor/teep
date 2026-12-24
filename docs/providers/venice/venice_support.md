@@ -7,6 +7,14 @@ With `e2ee = false`, the relay can read the entire chat over its TLS
 connection. This setting controls proxy encryption. Standalone verification
 can still send a synthetic encrypted chat to test the key.
 
+Standalone verification sends at most one encrypted chat after it checks
+the report and all replicas. The model echo must match and the quote must
+bind the key. ACI also requires valid key custody and an unexpired keyset.
+Teep checks the validity period of verified NRAS responses before sending.
+A pending `e2ee_usable` result does not prevent its own probe. If the test
+cannot run, an enforced `e2ee_usable` fails. Offline verification and replay
+send no chat, even if a replay has no recorded result.
+
 ## Discovery and verification
 
 [Model discovery](../../../internal/provider/venice/models.go) lists entries

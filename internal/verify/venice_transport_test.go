@@ -72,23 +72,7 @@ func TestVeniceProbeTransport(t *testing.T) {
 							w.WriteHeader(http.StatusForbidden)
 							return
 						}
-						b, err := hex.DecodeString(r.Header.Get("X-Venice-Tee-Client-Pub-Key"))
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						key, err := secp256k1.ParsePubKey(b)
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						ct, err := e2ee.EncryptVenice([]byte("test"), key)
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						w.Header().Set("Content-Type", "text/event-stream")
-						_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", ct)
+						writeVeniceResponse(t, w, r)
 					}), func(ts *httptest.Server) {
 						ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 							if state == http.StateClosed {
@@ -123,4 +107,25 @@ func TestVeniceProbeTransport(t *testing.T) {
 			}
 		}
 	})
+}
+
+func writeVeniceResponse(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	b, err := hex.DecodeString(r.Header.Get("X-Venice-Tee-Client-Pub-Key"))
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	key, err := secp256k1.ParsePubKey(b)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	ct, err := e2ee.EncryptVenice([]byte("test"), key)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", ct)
 }
