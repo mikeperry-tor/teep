@@ -117,6 +117,11 @@ endpoint and E2EE matrices.
   (`X-Chute-Id`, `X-Instance-Id`, `X-E2E-Nonce`, `X-E2E-Stream`, `X-E2E-Path`),
   and rewrites both `req.URL` and `req.Host` to `{apiBaseURL}/e2e/invoke`.
 
+A successful stream confirms `e2ee_usable` only after teep authenticates
+at least one encrypted chunk. Plaintext usage data, an end marker or
+the end of the connection alone cannot confirm encryption. Such a stream
+leaves the [response check](../../api_support.md#response-checks) pending.
+
 ## Unreliable provider pools, candidate selection, nonce pool, and failover
 
 Chutes runs each chute across a changing pool of miner-hosted instances.

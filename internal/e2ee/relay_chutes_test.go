@@ -90,9 +90,13 @@ func TestRelayStreamChutes(t *testing.T) {
 	t.Logf("SSE input length: %d bytes", len(sseInput))
 
 	rec := httptest.NewRecorder()
-	_, err = RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sseInput), session)
+	stats, err := RelayStreamChutes(context.Background(), slog.Default(), rec, strings.NewReader(sseInput), session)
 	if err != nil {
 		t.Fatalf("RelayStreamChutes: %v", err)
+	}
+
+	if stats.Chunks != 2 {
+		t.Errorf("authenticated chunks = %d, want 2", stats.Chunks)
 	}
 
 	if rec.Code != http.StatusOK {

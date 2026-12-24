@@ -2153,8 +2153,7 @@ func (s *Server) relayWithRetry(
 		e2ee.ZeroSessions(session, meta, nil)
 
 		if relayErr == nil {
-			// Relay succeeded.
-			result.e2eeUnconfirmed = !e2eeConfirmed(session, endpoint)
+			result.e2eeUnconfirmed = !ur.confirmedE2EE(endpoint, stream, ss)
 			break
 		}
 
@@ -2822,6 +2821,16 @@ type upstreamResult struct {
 	// upstreamBody that the request sent.
 	Report      *attestation.VerificationReport
 	Publication uint64
+}
+
+// A Chutes stream can end after only plaintext usage metadata.
+// The relay counts only authenticated chunks. For a buffered Chutes
+// response the relay authenticates the entire body before it succeeds.
+func (ur *upstreamResult) confirmedE2EE(endpoint e2ee.EndpointType, stream bool, stats e2ee.StreamStats) bool {
+	if ur.Meta != nil && stream {
+		return stats.Chunks > 0
+	}
+	return e2eeConfirmed(ur.Session, endpoint)
 }
 
 type upstreamSendResult struct {
