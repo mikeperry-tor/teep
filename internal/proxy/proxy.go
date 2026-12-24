@@ -2054,8 +2054,6 @@ func (s *Server) relayWithRetry(
 		result.e2eeDur += ur.E2EEDur
 		result.upstreamDur += ur.UpstreamDur
 		if err != nil {
-			statusStr, code, msg := classifyUpstreamError(err)
-			result.status = statusStr
 			// For Chutes, upstream failures (transport) are already retried
 			// inside doUpstreamRoundtrip. If we get here, all transport
 			// retries are exhausted. Continue to the next relay attempt
@@ -2065,6 +2063,8 @@ func (s *Server) relayWithRetry(
 					"provider", prov.Name, "model", upstreamModel, "relay_attempt", relayAttempt+1, "err", err)
 				continue
 			}
+			statusStr, code, msg := classifyUpstreamError(err)
+			result.status = statusStr
 			s.stats.errors.Add(1)
 			ms.errors.Add(1)
 			s.logUpstreamRoundtripFailure(ctx, prov.Name, upstreamModel, endpointPath, code, err)

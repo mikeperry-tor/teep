@@ -320,6 +320,8 @@ Chutes E2EE runs two nested instance-failover loops, each bounded by
      - Chutes E2EE metadata is present without an established E2EE session.
      - Response relay returns `e2ee.ErrDecryptionFailed`. In this case the proxy
        also calls `MarkFailed` on the failing `instance_id` before retrying.
+   - Only the terminal attempt sets the request status. A successful
+     retry can confirm encryption with its own authenticated response.
    - Because the two loops nest, a request whose transport attempts keep failing
      before headers are sent can make up to 9 upstream attempts (3 outer × 3
      inner), bounded by the caller context and per-attempt upstream timeout. A
