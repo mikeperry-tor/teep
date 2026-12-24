@@ -77,6 +77,11 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 	if err != nil || opts.Offline || opts.replay || opts.CapturedE2EE != nil || opts.Provider.APIKey == "" || current.report.Blocked() {
 		return current, err
 	}
+	return runTLSProbeAttempts(logical, opts, route, current, runEvidence)
+}
+
+func runTLSProbeAttempts(logical context.Context, opts *Options, route *provider.ResolvedRoute, current verificationOutcome, evidence func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error)) (verificationOutcome, error) {
+	var err error
 	var client *http.Client
 	var identity tlsct.TransportIdentity
 	defer func() {
@@ -84,11 +89,12 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 			client.CloseIdleConnections()
 		}
 	}()
+	var suite provider.ACISuiteRequirement
 	refresh := false
 	result, err := tlsct.RunInferenceAttempts(logical, func(attemptCtx context.Context) (verificationOutcome, bool, error) {
 		if refresh {
 			opts.Nonce = attestation.NewNonce()
-			current, err = runEvidence(attemptCtx, opts, route)
+			current, err = evidence(attemptCtx, opts, route)
 			if err != nil {
 				return current, false, err
 			}
@@ -99,6 +105,11 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 		report := current.report
 		if report.Blocked() {
 			return current, false, errors.New("attestation does not authorize the configured inference mode")
+		}
+		if opts.prov.ACISessions {
+			if err := suite.Check(report); err != nil {
+				return current, false, err
+			}
 		}
 		selected, identityErr := report.TransportIdentity()
 		if identityErr != nil || selected.Authority() != route.Authority() {
@@ -115,7 +126,7 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 			identity = selected
 		}
 		var retry bool
-		probe, canRetry, probeErr := testStandaloneInference(attemptCtx, opts, *route, current.raw, current.modelKey, current.report.ACIPinnedSessions, client)
+		probe, canRetry, probeErr := testStandaloneInference(attemptCtx, opts, *route, current.raw, current.modelKey, current.report, client)
 		retry, err = canRetry, probeErr
 		if probe != nil {
 			current.e2ee = probe.e2ee
@@ -160,14 +171,17 @@ func unprobedDetail(kind string) string {
 	return "not probed: the model serves " + kind + "; the verify probe sends a chat completion"
 }
 
+// Canonical probes always use encryption, even for a TLS-only proxy.
+func (opts *Options) encryptedProbe() bool {
+	return opts.Provider.E2EE || opts.prov.ACISessions
+}
+
 // markUnprobedModel states in the deferred e2ee_usable Skip, and in the
 // deferred aci_receipt_verified Skip, why no probe runs, and reports true, for a model that the provider's unprobed-model
 // table lists: a model that serves an endpoint the chat probe does not cover.
-// A blocked report keeps its result: no probe runs for it either way. With
-// E2EE off, and in a replay with a captured probe outcome, the path does not
-// change.
+// Blocked reports and captured outcomes keep their original results.
 func markUnprobedModel(opts *Options, report *attestation.VerificationReport) bool {
-	if report == nil || report.Blocked() || !opts.Provider.E2EE || opts.CapturedE2EE != nil {
+	if report == nil || report.Blocked() || !opts.encryptedProbe() || opts.CapturedE2EE != nil {
 		return false
 	}
 	kind, ok := opts.prov.UnprobedModels(opts.ModelName)
@@ -216,7 +230,7 @@ type standaloneProbe struct {
 	tlsInference *attestation.TLSInferenceResult
 }
 
-func testStandaloneInference(ctx context.Context, opts *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, modelKey e2ee.NearModelKey, pinned []attestation.ACIPinnedSession, client *http.Client) (*standaloneProbe, bool, error) {
+func testStandaloneInference(ctx context.Context, opts *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, modelKey e2ee.NearModelKey, report *attestation.VerificationReport, client *http.Client) (*standaloneProbe, bool, error) {
 	if !opts.prov.UsesTLSBinding {
 		return nil, false, errors.New("unsupported TLS-binding inference provider")
 	}
@@ -232,12 +246,22 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	if err != nil {
 		return nil, false, err
 	}
-	sessionIDs := make([]string, 0, len(pinned))
-	for _, s := range pinned {
-		sessionIDs = append(sessionIDs, s.ID)
+	input := &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ModelKey: modelKey, Path: prov.ChatPath, ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat}
+	if prov.ACISessions {
+		if report == nil {
+			return nil, false, errors.New("missing canonical ACI authorization")
+		}
+		if err := report.ValidateACISuite(); err != nil {
+			return nil, false, err
+		}
+		input.ACIV2Permitted = report.ACIV2Permitted
+		input.ACIV21Key, input.ACIV21KeyID = report.ACIV21Key, report.ACIV21KeyID
+		for _, session := range report.ACIPinnedSessions {
+			input.ACISessionIDs = append(input.ACISessionIDs, session.ID)
+		}
 	}
 	phase := &tlsct.InferenceAttempt{}
-	req, encrypted, err := provider.PrepareInference(phase.Context(ctx), &prov, route, &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ACISessionIDs: sessionIDs, ModelKey: modelKey, Path: prov.ChatPath, ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat})
+	req, encrypted, err := provider.PrepareInference(phase.Context(ctx), &prov, route, input)
 	if err != nil {
 		return nil, false, err
 	}
@@ -274,7 +298,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		return &standaloneProbe{e2ee: verifyEHBPStreamResponse(resp, encrypted.EHBP)}, false, nil
 	}
 	if v2, ok := encrypted.Session.(*e2ee.ACIv2Session); ok && prov.ACISessions {
-		pr := &probeReceipt{client: client, route: route, pinned: pinned, requestHash: provider.ReceiptRequestHash(&encrypted), forwardedHash: encrypted.ACIForwardedHash}
+		pr := &probeReceipt{client: client, route: route, pinned: report.ACIPinnedSessions, requestHash: provider.ReceiptRequestHash(&encrypted), forwardedHash: encrypted.ACIForwardedHash}
 		return &standaloneProbe{e2ee: verifyPhalaProbe(ctx, opts, raw, resp, v2, pr)}, false, nil
 	}
 	return &standaloneProbe{e2ee: verifyE2EEStreamResponse(resp, encrypted.Session, opts.ProviderName, slog.Default())}, false, nil

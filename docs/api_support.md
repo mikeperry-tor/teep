@@ -166,7 +166,7 @@ With E2EE enabled, an endpoint outside the provider's E2EE coverage is refused. 
 
 | Endpoint | NearDirect | NearCloud | Chutes | Venice | Phala Cloud | NanoGPT | Tinfoil Cloud | Tinfoil Direct |
 |---|---|---|---|---|---|---|---|---|
-| Chat completions | Encrypted | Encrypted | Encrypted | Encrypted | Encrypted (ACI/1 models) | Encrypted (ACI/1 models) | Encrypted | Encrypted |
+| Chat completions | Encrypted | Encrypted | Encrypted | Encrypted | Encrypted (canonical keysets only) | Encrypted (ACI/1 models) | Encrypted | Encrypted |
 | Responses | Refused when E2EE is enabled | Refused when E2EE is enabled | — | — | — | — | Encrypted | Encrypted |
 | Embeddings | Encrypted | Encrypted | Encrypted | — | Fail closed when E2EE is enabled; plaintext when disabled | — | Encrypted | Encrypted |
 | Audio transcriptions | Refused when E2EE is enabled | Refused when E2EE is enabled | — | — | — | — | Refused when E2EE is enabled | Refused when E2EE is enabled |
@@ -183,6 +183,7 @@ With E2EE enabled, an endpoint outside the provider's E2EE coverage is refused. 
 **Fail closed** = Proxy rejects the request with an error because E2EE is not supported for this endpoint in the end-to-end path, either because the proxy does not implement E2EE field dispatch for that request type or because the upstream TEE cannot decrypt it.
 **Plaintext (pinned)** = Request and response transit in plaintext, but the connection is TLS-pinned to the attested TEE (no E2EE field encryption).
 **Request encrypted; response plaintext (pinned)** = Request fields are encrypted end-to-end, but upstream currently returns `data[].score` of the response as plaintext. A top-level `score` must be encrypted. This is a known upstream NearAI limitation (inference-proxy/cloud-api score response path), not a teep policy preference. Responses still transit on pinned TLS to attested TEEs.
+**Encrypted (canonical keysets only)** = [Phala Cloud](providers/phalacloud/phalacloud_support.md#tls-and-e2ee) uses v2.1 when the authenticated keyset lists it. Teep refuses unknown suites before sending.
 **Encrypted (ACI/1 models)** = E2EE v2 of the private-ai-gateway encrypts the request and response content fields when the model answers with the gateway's ACI/1 attestation. A model that answers with another attestation format fails closed when E2EE is enabled.
 **—** = Endpoint not available for this provider.
 
@@ -464,6 +465,77 @@ Venice only exposes chat completions. No other endpoints are available.
 
 ### Phala Cloud and NanoGPT (E2EE v2 of the private-ai-gateway)
 
+#### ACI chat request fields
+
+With E2EE enabled, both suites accept only the fields listed here and
+the encrypted request fields listed for each suite below. Field names
+are case-sensitive. The gateway and any relay can read these values.
+Keep private text out of identifiers and stop sequences.
+
+| Readable fields | Supported values |
+|---|---|
+| `model`, message `name` and `tool_call_id` | String identifiers |
+| Message `role` | `system`, `developer`, `user`, `assistant`, `tool` or `function` |
+| `stream`, `stream_options.include_usage`, `stream_options.include_obfuscation`, `logprobs`, `parallel_tool_calls` | Booleans. Teep sets upstream `stream` to true. |
+| `n`, `max_tokens`, `max_completion_tokens`, `seed`, `top_k`, `top_logprobs` | Integers. Only `n=1` is supported. |
+| `temperature`, `top_p`, `min_p`, `frequency_penalty`, `presence_penalty`, `repetition_penalty` | Numbers |
+| `logit_bias` | Numeric values keyed by decimal token IDs |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high` or `xhigh` |
+| `stop` | String or array of strings |
+| `response_format.type` | `text` or `json_object` |
+| Top-level `function_call`, `tool_choice` | `auto`, `none` or a function name in `function_call.name` or `tool_choice.function.name` with `tool_choice.type=function`. Teep also accepts `tool_choice=required`. |
+| `provider.aci_session_ids` | Teep supplies the verified session IDs for Phala Cloud. |
+| Message `tool_calls[]` in v2.1 | Function call `id`, `type`, `index` and `function.name`. Only the arguments are encrypted. |
+
+For v2.1, each tool call index must be a nonnegative safe integer by
+numeric value. An omitted index uses the array position, starting at
+zero. Teep refuses duplicate indexes within a message.
+
+Teep refuses unknown fields before sending the inference request. This
+includes `prompt`, `input`, `metadata`, `suffix`, `content_blocks`,
+`reasoning_details` and provider extensions. Both suites refuse content
+in `prediction`, `tools`, `functions`, `response_format.json_schema` and
+message `function_call`, `refusal` and `audio`. Version 2 also refuses
+content in message `reasoning`, `reasoning_content` and `tool_calls`.
+Empty placeholders for these refused fields carry no text.
+
+#### Canonical ACI v2.1
+
+Both Phala Cloud samples require [v2.1](providers/phalacloud/phalacloud_support.md#tls-and-e2ee).
+Teep uses a fresh X25519 client key and a random request secret for each
+chat. It seals the secret and the SHA-256 digest of the canonical encrypted
+body to the authenticated gateway key. The associated data binds the
+client reply key. Teep rejects duplicate members, malformed Unicode,
+numbers outside the safe range and requests for which it cannot reproduce
+the restored request hash. The upstream always receives `stream=true`.
+
+| Direction | Encrypted fields |
+|---|---|
+| Request | `messages[].content` as JSON, `reasoning`, `reasoning_content` and `tool_calls[].function.arguments` in each message |
+| Response | `choices[].delta.content`, `reasoning`, `reasoning_content`, `refusal` and `tool_calls[].function.arguments` in each delta, plus `choices[].logprobs` |
+
+Names, identifiers, model and generation parameters remain readable.
+Teep tracks one choice index for the stream. It rejects repeated tool
+indexes in one event and conflicting IDs or function names across events.
+Before teep forwards `[DONE]` or returns a buffered response, every
+function call must have an ID, type, name and encrypted arguments.
+These fields can arrive in separate events. Teep buffers up to 10 MiB of tool identities (eight bytes per distinct index
+plus the ID and name bytes). This limit excludes streamed arguments.
+Teep accepts prior function calls but refuses tool definitions and other
+unsupported free text. A JSON-looking string remains a string. Teep
+requires a single choice at most. It checks the version, suite, applied
+flag and event-stream media type. Each JSON event must pass its MAC check
+before decryption and delivery. Teep ignores comments, rejects other SSE
+fields, pins the response ID and requires `[DONE]`. The signed receipt
+checks the original stream bytes, including event order. A client that
+requests a buffered response gets reassembled content after receipt
+verification. The gateway still receives a streaming request.
+
+#### ACI v2 with secp256k1
+
+The following coverage applies to v2-only Phala Cloud keysets and to
+NanoGPT compatibility reports.
+
 **Upstream:** Phala Cloud's TEE-only gateway host `tee.redpill.ai`, and NanoGPT at `nano-gpt.com`, which forwards its ACI/1 models to the same private-ai-gateway. See [Phala Cloud provider support](providers/phalacloud/phalacloud_support.md) and [NanoGPT provider support](providers/nanogpt/nanogpt_support.md).
 
 **E2EE protocol:** E2EE v2 of the private-ai-gateway with the secp256k1 suite (`secp256k1-aes-256-gcm-hkdf-sha256`): per-field secp256k1 ECDH + HKDF-SHA256 + AES-256-GCM, encrypted to the gateway E2EE key that the gateway quote binds. The associated data of each field binds its field path, the request model, a 32-byte request nonce and the request timestamp, and for a response field the response id, so a ciphertext that the gateway or teep made does not decrypt in another field, request or model. E2EE is enabled by default for Phala Cloud. For NanoGPT it is off by default, because NanoGPT does not forward E2EE v2 and E2EE v2 cannot encrypt to its dstack-format models; `e2ee = true` turns it on (see [NanoGPT provider support](providers/nanogpt/nanogpt_support.md#tls-and-e2ee)).
@@ -491,11 +563,10 @@ Venice only exposes chat completions. No other endpoints are available.
 
 **Fail closed:** teep rejects a response chunk that carries a non-empty content field that is not encrypted or does not decrypt, or that carries content E2EE v2 does not encrypt: tool calls, function calls, refusals, audio, logprobs, a non-streaming `message` or `text`, more than one choice, or a response id that differs from the first chunk's. A request with `n` other than 1 is refused. A response that NanoGPT returns in plaintext, for example because it did not forward the E2EE headers, fails.
 
-**Refused request fields:** while E2EE is enabled, teep refuses a request that carries free text in a field E2EE v2 cannot encrypt, before anything is sent: `messages[].reasoning`, `messages[].reasoning_content`, `messages[].tool_calls`, `messages[].function_call`, `messages[].refusal`, `messages[].audio`, `prediction`, `tools`, `functions` and `response_format.json_schema`. The error names the field and states that E2EE v2 of the gateway defines no field path for it. Unlike NEAR's `X-Encrypt-All-Fields`, the specification has no mode that encrypts every field, so tool use is not available with E2EE v2.
-
-**Not encrypted:** the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext. NanoGPT and the gateway see them.
-
-**Authentication:** E2EE v2 makes the content confidential against a relay, not authenticated against it. The gateway encrypts each response field to teep's public key with a fresh ephemeral key, and the associated data is public, so a relay (NanoGPT, or a party on the TLS path) can encrypt fields of its own, drop, reorder or repeat chunks, append `[DONE]`, and set the role, `finish_reason`, usage, id and other clear fields; teep then decrypts the forged fields and reports `e2ee_usable` passed. The specification authenticates the response through the signed ACI receipt (e2ee-v2 §3.2 and §7, ACI/1 §7). For Phala Cloud, `teep serve` verifies the receipt of every successful response, and `teep verify` the receipt of its probe: a non-stream response reaches the client after the check, a stream before it ([Receipts](providers/phalacloud/phalacloud_support.md#receipts)). teep also pins the response id of a stream and requires `[DONE]`; without a receipt, as for NanoGPT, these checks detect only an honest error, not a relay.
+**Authentication of v2 responses.** E2EE v2 encrypts request content
+to the gateway. The request does not bind `X-Client-Pub-Key`. An active
+relay can replace this header with its own key and read the response.
+The gateway encrypts each response field to the supplied public key with a fresh ephemeral key, and the associated data is public, so a relay (NanoGPT, or a party on the TLS path) can encrypt fields of its own, drop, reorder or repeat chunks, append `[DONE]`, and set the role, `finish_reason`, usage, id and other clear fields; teep then decrypts the forged fields and reports `e2ee_usable` passed. The specification authenticates the response through the signed ACI receipt (e2ee-v2 §3.2 and §7, ACI/1 §7). For Phala Cloud, `teep serve` verifies the receipt of every successful response, and `teep verify` the receipt of its probe: a non-stream response reaches the client after the check, a stream before it ([Receipts](providers/phalacloud/phalacloud_support.md#receipts)). teep also pins the response id of a stream and requires `[DONE]`; without a receipt, as for NanoGPT, these checks detect only an honest error, not a relay.
 
 **Other attestation formats:** E2EE v2 encrypts only to a key from an ACI/1 attestation. A Phala Cloud or NanoGPT model that answers with the dstack or Chutes format fails closed when E2EE is enabled.
 

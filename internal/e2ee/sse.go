@@ -61,6 +61,26 @@ func CheckSSEEvent(line string) error {
 	return nil
 }
 
+// CheckStreamLine applies the response framing rules before any line
+// reaches the client. ACI v2.1 authenticates JSON data events only.
+// Ignore comments and empty lines and reject all other SSE fields.
+func CheckStreamLine(line string, session Decryptor) (ignore bool, err error) {
+	if aci, ok := session.(*ACIv2Session); ok && aci.IsV21() {
+		if line == "" || strings.HasPrefix(line, ":") {
+			return true, nil
+		}
+		data, ok := SSEData(line)
+		if !ok {
+			return false, fmt.Errorf("%w: invalid ACI v2.1 event line", ErrDecryptionFailed)
+		}
+		if data == "[DONE]" {
+			return false, aci.v21.checkCompletedTools()
+		}
+		return false, nil
+	}
+	return false, CheckSSEEvent(line)
+}
+
 // CheckSSEEndMarker requires the NEAR chat completion marker. Other protocols
 // retain their own completion rules, including EHBP frame authentication.
 func CheckSSEEndMarker(session Decryptor, endpoint EndpointType, seen bool) error {

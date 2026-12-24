@@ -40,19 +40,18 @@ import (
 //     dstack-KMS root, and app_id comes from the quote-bound RTMR3 "app-id"
 //     event.
 //
-// The hardware chain is: TDX quote → REPORTDATA binds signing_public_key
-// (SEE: venice.ReportDataVerifier) → membership in workload_keyset.e2ee_public_keys
-// → custody chain from the accepted KMS root over the same key, with app_id
-// measured into the quote's RTMR3 (integrity of that log is the enforced
-// gateway_event_log_integrity factor).
+// Canonical REPORTDATA binds the complete keyset. A compatibility
+// report binds only the secp256k1 signing key and nonce. Both use the
+// KMS chain for that key with app_id measured into RTMR3. A canonical
+// v2.1 report also requires the chain for the X25519 role counterpart.
+// The signature on the counterpart does not prove X25519 derivation.
 //
 // SEE: verify_dstack_kms_receipt_custody in
 // https://github.com/Dstack-TEE/private-ai-gateway src/aci/verifier/dstack.rs
 // — the reference verifier this implementation matches.
 
-// e2eeCustodyPurpose is the KMS derivation purpose for the secp256k1 E2EE
-// key — the key teep encrypts requests to. The custody check accepts a chain
-// only for this derivation path, not for any key the app happens to hold.
+// e2eeCustodyPurpose identifies the secp256k1 key that v2 uses for
+// encryption. The KMS record for this key is mandatory for both suites.
 const e2eeCustodyPurpose = "aci.e2ee.v1"
 
 // Pins are the accepted identities of one ACI/1 gateway deployment.
@@ -480,8 +479,19 @@ func VerifyKeyset(raw *attestation.RawAttestation, now time.Time, pins Pins) *at
 	if now.IsZero() {
 		now = time.Now()
 	}
-	return verifyKeyset(keyset, custody, raw.ACIWorkloadKeysetDigest, raw.SigningKey,
+	result := verifyKeyset(keyset, custody, raw.ACIWorkloadKeysetDigest, raw.SigningKey,
 		appID, now, pins.Identities)
+	if raw.ACICanonicalReport && result.Err == nil && result.CustodyChainValid {
+		if err := verifyCanonicalSelection(raw, keyset, custody, appID, pins); err != nil {
+			result.Err = err
+			result.CustodyChainValid = false
+			result.GatewayIdentityValid = false
+		} else if raw.ACIV21Key != "" {
+			result.ACIV21Key, result.ACIV21KeyID = raw.ACIV21Key, raw.ACIV21KeyID
+			result.Detail += ", X25519 role counterpart signature chain verified"
+		}
+	}
+	return result
 }
 
 // appIDFromEventLog returns the payload of the single RTMR3 dstack-runtime
@@ -695,6 +705,65 @@ func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte
 	if err := custodyKeyMatchesSigningKey(entry, signingKeyHex); err != nil {
 		return "", err
 	}
+	rootHex, err := verifyCustodyChain(entry, appID, identities)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("e2ee key custody chain verified to accepted KMS root (%s...) for app %s...", rootHex[:16], appIDHex[:16]), nil
+}
+
+// The KMS signs a secp256k1 counterpart for the X25519 role. The quote
+// authenticates the selected X25519 key. Neither proves that the two
+// public keys derive from the same secret.
+func verifyCanonicalSelection(raw *attestation.RawAttestation, ks *aciWorkloadKeyset, custody *aciKeyCustody, appID []byte, pins Pins) error {
+	selected, permitV2, err := canonicalSuite(ks)
+	if err != nil {
+		return err
+	}
+	if raw.ACIV2Permitted != permitV2 {
+		return errors.New("canonical suite selection differs from the keyset")
+	}
+	if selected == nil {
+		if raw.ACIV21Key != "" || raw.ACIV21KeyID != "" {
+			return errors.New("keyset lacks the selected v2.1 key")
+		}
+		return nil
+	}
+	if selected.KeyID != raw.ACIV21KeyID || subtle.ConstantTimeCompare([]byte(selected.PublicKey), []byte(raw.ACIV21Key)) != 1 {
+		return errors.New("selected v2.1 key differs from the keyset")
+	}
+	const purpose = "aci.e2ee.x25519.v1"
+	entry, err := custodyEntryForPurpose(custody, purpose)
+	if err != nil {
+		return err
+	}
+	if entry.Role != "e2ee-x25519" || entry.Path != "aci/e2ee-x25519/v1" || entry.Algo != x25519Algo {
+		return errors.New("invalid X25519 custody role, path or algorithm")
+	}
+	for i := range custody.Keys {
+		other := &custody.Keys[i]
+		if other != entry && (other.Role == entry.Role || other.Path == entry.Path || other.Algo == entry.Algo) {
+			return errors.New("ambiguous X25519 custody record")
+		}
+	}
+	public, err := decodeX25519(entry.PublicKey)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(public)), []byte(selected.PublicKey)) != 1 {
+		return errors.New("X25519 custody public key differs from the v2.1 key")
+	}
+	if len(entry.KMSPublicKey) != 66 {
+		return errors.New("X25519 role requires a compressed secp256k1 counterpart")
+	}
+	if _, err = verifyCustodyChain(entry, appID, pins.Identities); err != nil {
+		return fmt.Errorf("X25519 role signature chain: %w", err)
+	}
+	return nil
+}
+
+func verifyCustodyChain(entry *aciCustodyKey, appID []byte, identities []GatewayIdentity) (string, error) {
+	appIDHex := hex.EncodeToString(appID)
 	if len(entry.SignatureChain) != 2 {
 		return "", fmt.Errorf("signature_chain must contain 2 signatures, got %d", len(entry.SignatureChain))
 	}
@@ -727,7 +796,7 @@ func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte
 	if !identityAccepted(GatewayIdentity{KMSRoot: rootHex, AppID: appIDHex}, identities) {
 		return "", fmt.Errorf("recovered KMS root %s is not an accepted dstack-KMS root for gateway app id %s", rootHex, appIDHex)
 	}
-	return fmt.Sprintf("e2ee key custody chain verified to accepted KMS root (%s...) for app %s...", rootHex[:16], appIDHex[:16]), nil
+	return rootHex, nil
 }
 
 // custodyEntryForPurpose returns the custody entry whose purpose matches, or

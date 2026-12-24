@@ -95,6 +95,7 @@ const (
 	FactorACISessionHost       = "aci_session_host_attested"
 
 	FactorACIRequestTransformationVerified = "aci_request_transformation_verified"
+	FactorACIX25519Derivation              = "aci_x25519_derivation"
 
 	FactorACIReceiptVerified   = "aci_receipt_verified"
 	FactorACIBackendNamed      = "aci_backend_named"
@@ -190,6 +191,10 @@ type VerificationReport struct {
 	// An inference response must serve the same X-ACI-Keyset-Digest
 	// (SEE: CheckServedKeysetDigest). Internal; excluded from report JSON.
 	ACIKeysetDigest string `json:"-"`
+	// ACIV2Permitted applies only to this canonical keyset.
+	ACIV2Permitted bool   `json:"-"`
+	ACIV21Key      string `json:"-"`
+	ACIV21KeyID    string `json:"-"`
 
 	// ACISessionIDs lists the attested sessions that passed the audit; each
 	// request pins them (aci_session_ids, ACI/1 §5.3). Set only for the
@@ -206,6 +211,30 @@ type VerificationReport struct {
 	// ACI/1 report (ACIKeysetExpired). Internal; excluded from report JSON.
 	ACIReceiptKeys    []ACIReceiptKey `json:"-"`
 	ACIKeysetNotAfter int64           `json:"-"`
+}
+
+// ValidateACISuite checks canonical E2EE eligibility before publication
+// or a standalone probe. The derivation exception applies only after
+// the quote and both KMS chains authenticate the required evidence.
+func (r *VerificationReport) ValidateACISuite() error {
+	if r == nil || r.BackendFormat != FormatACI1 {
+		return errors.New("canonical ACI report required")
+	}
+	if r.ACIV2Permitted {
+		if r.ACIV21Key != "" || r.ACIV21KeyID != "" {
+			return errors.New("conflicting ACI encryption suites")
+		}
+		return nil
+	}
+	if r.ACIV21Key == "" || r.ACIV21KeyID == "" {
+		return errors.New("canonical ACI keyset does not permit v2 and has no authenticated v2.1 key")
+	}
+	for _, f := range r.Factors {
+		if f.Name == FactorACIX25519Derivation && f.Status == Fail && !f.Enforced {
+			return nil
+		}
+	}
+	return errors.New("ACI v2.1 X25519 key derivation is unverified and requires an explicit policy exception")
 }
 
 // ACIKeysetExpired reports whether r is an ACI/1 report whose workload
@@ -750,10 +779,9 @@ var TinfoilDirectDefaultAllowFail = []string{
 // GPU evidence. Other providers that derive their ACI/1 lists from
 // ACIDefaultAllowFail keep these factors enforced.
 var VeniceACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
-	// The Venice ACI/1 response carries gpu_evidence_omitted and no
-	// nvidia_payload (observed 2026-11-12), so the GPU signature and its
-	// client nonce cannot be checked. The failure is reported and does
-	// not block requests until the response carries GPU evidence again.
+	// The November Venice sample omitted GPU evidence. The December
+	// Qwen sample included it. Check both factors when evidence is
+	// available. A passing sample does not change the fleet policy.
 	// SEE: docs/attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps.
 	FactorNvidiaSignature,
 	FactorNvidiaClientNonce,
@@ -774,9 +802,9 @@ var VeniceACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
 // the alternative is no service.
 //
 // Enforced and deliberately absent from this list: aci_key_custody
-// and gateway_tee_reportdata_binding — together they prove the E2EE key teep
-// encrypts to is the gateway's KMS-issued, hardware-bound key, and E2EE
-// authorization reads the gateway factor for ACI/1
+// and gateway_tee_reportdata_binding authenticate the gateway's
+// KMS-issued secp256k1 key. They do not prove the derivation of
+// Phala Cloud's X25519 key. Authorization checks the gateway binding
 // (SEE: provider.GatewayBindsE2EEKey). Also enforced: the gateway quote
 // chain (gateway_nonce_match, quote present/structure/cert_chain/signature,
 // debug_disabled, event_log_integrity) and the NVIDIA payload
@@ -869,6 +897,7 @@ var PhalaCloudACIDefaultAllowFail = append(
 	FactorGWNonceMatch,
 	FactorACISessionHost,
 	FactorACIRequestTransformationVerified,
+	FactorACIX25519Derivation,
 )
 
 // NanoGPTACIDefaultAllowFail is the default allow_fail list for the gateway
@@ -892,7 +921,7 @@ var KnownFactors = []string{
 	FactorTEETCBNotRevoked, FactorNvidiaPayloadPresent, FactorNvidiaSignature, FactorNvidiaClaims,
 	FactorNvidiaClientNonce, FactorNvidiaNRAS, FactorE2EECapable, FactorE2EEUsable,
 	FactorACIKeyCustody, FactorACIBackendNamed, FactorACISessionVerified, FactorACISessionHost,
-	FactorACIReceiptVerified, FactorACIRequestTransformationVerified, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
+	FactorACIReceiptVerified, FactorACIRequestTransformationVerified, FactorACIX25519Derivation, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
 	FactorMeasuredWeights, FactorBuildTransparency, FactorComponentRecognition,
 	FactorProviderSigner, FactorComponentSignature, FactorCPUIDRegistry,
 	FactorComposeBinding, FactorSigstoreVerify, FactorSigstoreCode, FactorEventLogIntegrity,
@@ -1034,6 +1063,9 @@ var knownSigningAlgos = map[string]bool{
 // key length; this is informational only and must not be used for
 // security decisions.
 func (r *RawAttestation) E2EEKeyType() string {
+	if r.ACICanonicalReport && r.ACIV21Key != "" {
+		return "x25519-v2.1"
+	}
 	if r.SigningKey == "" {
 		return ""
 	}
@@ -1056,6 +1088,10 @@ func (r *RawAttestation) E2EEKeyType() string {
 // custody chain from an accepted KMS root to that key. Nil for non-ACI/1
 // attestation formats. SEE: aci.VerifyKeyset.
 type ACIKeysetResult struct {
+	// The X25519 role and its counterpart signatures matched the selected
+	// key. The quote must still authenticate the keyset and application.
+	ACIV21Key            string
+	ACIV21KeyID          string
 	KeysetDigestMatch    bool   // recomputed sha256(JCS(workload_keyset)) == declared workload_keyset_digest
 	SigningKeyInKeyset   bool   // top-level signing_public_key is a member of the keyset e2ee_public_keys
 	CustodyChainValid    bool   // dstack-KMS signature chain verified to an accepted KMS root for an accepted app id
@@ -1229,10 +1265,9 @@ type ReportInput struct {
 	// the provider is not E2EE-capable or the test was not attempted.
 	E2EETest *E2EETestResult
 
-	// E2EEConfigured is true when the provider has E2EE enabled in its
-	// configuration. Used by the proxy path where E2EETest is not
-	// populated at report-build time but the provider will use E2EE
-	// for actual requests. When true and E2EETest is nil, e2ee_usable
+	// E2EEConfigured includes encrypted standalone probes even when the
+	// operator disables E2EE for proxy traffic. If E2EETest is nil
+	// and the request will use E2EE, e2ee_usable
 	// reports "pending live test" instead of "not configured".
 	E2EEConfigured bool
 
@@ -1338,7 +1373,8 @@ func BuildReport(in *ReportInput) *VerificationReport {
 	// Appended after both the allow_fail pass and the inapplicable override, so
 	// neither can reach it. FactorEvidenceVerified is also absent from
 	// KnownFactors, which makes config validation reject an attempt to list it.
-	if unverified := unverifiedEvidence(in); len(unverified) > 0 {
+	key, keyID := authenticatedACIV21Key(in, factors)
+	if unverified := unverifiedEvidence(in, key); len(unverified) > 0 {
 		slog.Error("attestation evidence supplied without a verification result",
 			"provider", in.Provider, "evidence", unverified)
 		factors = append(factors, FactorResult{
@@ -1428,6 +1464,9 @@ func BuildReport(in *ReportInput) *VerificationReport {
 		E2EEBindingFactor:  e2eeBindingFactor(in),
 		BackendFormat:      format,
 		ACIKeysetDigest:    aciKeysetDigest,
+		ACIV2Permitted:     in.Raw != nil && in.Raw.ACICanonicalReport && in.Raw.ACIV2Permitted,
+		ACIV21Key:          key,
+		ACIV21KeyID:        keyID,
 		ACISessionIDs:      aciSessionIDs,
 		ACIPinnedSessions:  aciPinned,
 		ACIReceiptKeys:     aciReceiptKeys,
@@ -1441,6 +1480,26 @@ func e2eeBindingFactor(in *ReportInput) string {
 		return FactorGWReportData
 	}
 	return FactorTEEReportData
+}
+
+// Only canonical REPORTDATA binds the X25519 key. The event log
+// authenticates the application used to verify the two KMS chains.
+// Keep the key out of the authorization when any binding is missing,
+// even if policy allows that failure.
+func authenticatedACIV21Key(in *ReportInput, factors []FactorResult) (key, keyID string) {
+	if in.Raw == nil || !in.Raw.ACICanonicalReport || in.Raw.ACIV2Permitted || in.Raw.ACIV21Key == "" || in.ACIKeyset == nil || in.GatewayTDX == nil || in.GatewaySEV != nil {
+		return "", ""
+	}
+	ks := in.ACIKeyset
+	if ks.ACIV21KeyID == "" || ks.ACIV21KeyID != in.Raw.ACIV21KeyID || subtle.ConstantTimeCompare([]byte(ks.ACIV21Key), []byte(in.Raw.ACIV21Key)) != 1 {
+		return "", ""
+	}
+	for _, name := range []string{FactorGWQuotePresent, FactorGWQuoteStructure, FactorGWCertChain, FactorGWQuoteSignature, FactorGWReportData, FactorGWEventLogIntegrity, FactorACIKeyCustody} {
+		if !slices.ContainsFunc(factors, func(f FactorResult) bool { return f.Name == name && f.Status == Pass }) {
+			return "", ""
+		}
+	}
+	return ks.ACIV21Key, ks.ACIV21KeyID
 }
 
 // unverifiedEvidence names raw attestation evidence the caller supplied
@@ -1458,11 +1517,14 @@ func e2eeBindingFactor(in *ReportInput) string {
 // teep verify and teep serve assemble reports through separate code paths, and
 // this catches a verifier wired into one and not the other.
 // SEE: verifyGatewaySEV and verifyGatewayTDX in internal/proxy and internal/verify.
-func unverifiedEvidence(in *ReportInput) []string {
+func unverifiedEvidence(in *ReportInput, v21Key string) []string {
 	if in.Raw == nil {
 		return nil
 	}
 	var missing []string
+	if in.E2EEConfigured && in.Raw.ACICanonicalReport && !in.Raw.ACIV2Permitted && v21Key == "" {
+		missing = append(missing, "canonical ACI keyset does not permit v2 and has no authenticated v2.1 key")
+	}
 	if in.Inventory.Err != nil {
 		missing = append(missing, "compose service images")
 	}
@@ -1527,6 +1589,7 @@ func buildEvaluators(includeGateway bool) []evaluatorFunc {
 		evalACISessionHost,
 		evalACIReceiptVerified,
 		evalACITransformation,
+		evalACIX25519Derivation,
 		// Tier 3: Supply Chain & Channel Integrity
 		evalTLSKeyBinding,
 		evalCPUGPUChain,
@@ -2234,6 +2297,11 @@ func evalE2EECapable(in *ReportInput) []FactorResult {
 	switch {
 	case in.Raw.SigningKey == "":
 		return factor(TierBinding, FactorE2EECapable, Fail, "enclave public key absent; E2EE key exchange not possible")
+	case in.Raw.ACICanonicalReport && in.Raw.ACIV21Key != "":
+		if in.ACIKeyset == nil || in.ACIKeyset.Err != nil || in.ACIKeyset.ACIV21Key == "" {
+			return factor(TierBinding, FactorE2EECapable, Fail, "ACI v2.1 encryption key unavailable")
+		}
+		return factor(TierBinding, FactorE2EECapable, Pass, "ACI v2.1 X25519 public key valid")
 	case in.Raw.SigningAlgo == "ml-kem-768":
 		// ML-KEM-768 post-quantum key (1184 bytes, base64-encoded).
 		b, err := base64.StdEncoding.DecodeString(in.Raw.SigningKey)
@@ -2307,18 +2375,10 @@ func evalE2EEUsable(in *ReportInput) []FactorResult {
 	return factor(TierBinding, FactorE2EEUsable, Skip, detail)
 }
 
-// evalACIKeyCustody evaluates Venice ACI/1's key custody factor. The
-// verification chain is: the gateway TDX quote's REPORTDATA binds the
-// top-level signing_public_key (SEE: gateway_tee_reportdata_binding); that
-// key must be a member of the keyset e2ee_public_keys; the keyset digest
-// must recompute; and the dstack-KMS custody chain must connect the same key
-// to an accepted KMS root, with the app id read from the quote-bound RTMR3
-// event log (SEE: gateway_event_log_integrity). The custody chain is what
-// connects the keys to an authority outside the response — the digest and
-// membership checks alone prove only self-consistency. NotApplicable for
-// every format other than ACI/1. Enforced whenever ACI/1 is in use; never
-// added to any allow_fail list because it is verifiable from data already
-// present in the attestation response.
+// evalACIKeyCustody checks the signing key and the applicable KMS chains.
+// In a canonical v2.1 keyset the second signature covers a secp256k1
+// counterpart. The gateway quote binds the X25519 key through the keyset
+// digest. See evalACIX25519Derivation for the separate derivation check.
 func evalACIKeyCustody(in *ReportInput) []FactorResult {
 	if in.Raw.BackendFormat != FormatACI1 {
 		return factor(TierBinding, FactorACIKeyCustody, NotApplicable,
@@ -2405,6 +2465,16 @@ func evalACISessionHost(in *ReportInput) []FactorResult {
 	}
 	return factor(TierBinding, FactorACISessionHost, Pass,
 		fmt.Sprintf("the evidence of each of the %d pinned sessions covers the model host", len(s.Pinned)))
+}
+
+// The KMS signature covers the secp256k1 counterpart. It does not
+// establish that the same secret produced the X25519 key.
+func evalACIX25519Derivation(in *ReportInput) []FactorResult {
+	if in.Raw == nil || !in.Raw.ACICanonicalReport || in.Raw.ACIV21Key == "" {
+		return factor(TierBinding, FactorACIX25519Derivation, NotApplicable, "no canonical ACI v2.1 key")
+	}
+	return factor(TierBinding, FactorACIX25519Derivation, Fail,
+		"no proof that the X25519 key derives from the secret of the KMS-signed secp256k1 counterpart")
 }
 
 func evalACITransformation(in *ReportInput) []FactorResult {

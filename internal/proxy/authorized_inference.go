@@ -141,11 +141,12 @@ func (s *Server) authorizedRoundtrip(ctx context.Context, input *authorizedReque
 	}, drainTimer(s.drainTimeout(), cancel))
 	budget := max(0, time.Until(attemptDeadline))
 	var attestDur, e2eeDur, upstreamDur time.Duration
+	var suite provider.ACISuiteRequirement
 	attempts := 0
 	lastRetry := ""
 	result, err := tlsct.RunInferenceAttempts(logical, func(attemptCtx context.Context) (authorizedResponse, bool, error) {
 		attempts++
-		result, retry, err := s.authorizedAttempt(attemptCtx, input)
+		result, retry, err := s.authorizedAttempt(attemptCtx, input, &suite)
 		if retry && attempts < 2 && attemptCtx.Err() == nil {
 			lastRetry = result.retryReason
 			s.logAuthorizedRetry(attemptCtx, input, &result, attempts, err)
@@ -177,7 +178,7 @@ func (s *Server) authorizedRoundtrip(ctx context.Context, input *authorizedReque
 	return result, err
 }
 
-func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest) (result authorizedResponse, retry bool, err error) {
+func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest, suite *provider.ACISuiteRequirement) (result authorizedResponse, retry bool, err error) {
 	started := time.Now()
 	value, blocked, err := s.loadAuthorization(ctx, input.provider, input.route, input.key)
 	result = authorizedResponse{authorization: value, blocked: blocked, outcome: authorizedOutcome{status: "authorization_failed", attestDur: time.Since(started)}}
@@ -185,6 +186,11 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 		return result, false, err
 	}
 	result.outcome.diagnostics = authorizationIdentityDiagnostics(value)
+	if input.provider.ACISessions && input.provider.E2EE {
+		if err := suite.Check(value.report); err != nil {
+			return result, false, err
+		}
+	}
 	result.outcome.status = "upstream_failed"
 	attemptCtx, cancel := context.WithCancel(ctx)
 	trace := &tlsct.InferenceAttempt{}
@@ -310,7 +316,8 @@ func (s *Server) checkAuthorizedKeyset(ctx context.Context, input *authorizedReq
 
 func (s *Server) prepareAuthorizedRequest(ctx context.Context, input *authorizedRequest, value *authorization) (*upstreamResult, error) {
 	req, encrypted, err := provider.PrepareInference(ctx, input.provider, input.route, &provider.InferenceInput{
-		Body: input.body, SigningKey: value.signingKey, BackendFormat: value.report.BackendFormat, ACISessionIDs: value.report.ACISessionIDs, ModelKey: value.modelKey, Path: input.path, ContentType: input.contentType, Stream: input.stream, Endpoint: input.endpoint,
+		Body: input.body, SigningKey: value.signingKey, BackendFormat: value.report.BackendFormat, ACIV2Permitted: value.report.ACIV2Permitted,
+		ACIV21Key: value.report.ACIV21Key, ACIV21KeyID: value.report.ACIV21KeyID, ACISessionIDs: value.report.ACISessionIDs, ModelKey: value.modelKey, Path: input.path, ContentType: input.contentType, Stream: input.stream, Endpoint: input.endpoint,
 	})
 	if err != nil {
 		return nil, err
@@ -392,6 +399,18 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 	return out, nil
 }
 
+// Pinned TLS without field encryption has no encryption headers.
+func checkACIResponseHeaders(ur *upstreamResult) error {
+	if ur.Session == nil {
+		return nil
+	}
+	session, ok := ur.Session.(*e2ee.ACIv2Session)
+	if !ok {
+		return errors.New("unexpected session for ACI response")
+	}
+	return session.CheckResponseHeaders(ur.Resp.Header)
+}
+
 // relayAuthorized relays the response of one attempt. ctx is the attempt
 // context, which teep's own stream deadline bounds; clientCtx is the context
 // of the client's request, the only signal that the client side ended.
@@ -447,6 +466,10 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 	}
 	var receipt *receiptRelay
 	if input.provider.ACISessions && resp.StatusCode == http.StatusOK {
+		if err := checkACIResponseHeaders(ur); err != nil {
+			invalidate("response_encryption_headers")
+			return err
+		}
 		// Every successful Phala Cloud response must have a receipt that
 		// verifies; a non-stream response is held until it does.
 		receipt, err = newReceiptRelay(resp.Header, body)

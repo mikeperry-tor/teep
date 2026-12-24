@@ -1729,6 +1729,17 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 	return s.requireAPIKey(s.endpointHandler(ep, nil))
 }
 
+// Validate the original canonical ACI request before model rewriting
+// can collapse duplicate members or replace invalid Unicode.
+func (ep *endpointConfig) normalizeModel(prov *provider.Provider, contentType string, body []byte, model string) ([]byte, error) {
+	if prov.ACISessions && prov.E2EE && ep.endpointType == e2ee.EndpointChat {
+		if err := e2ee.ValidateACIJSON(body); err != nil {
+			return nil, newRequestNormalizationError(errors.New("invalid ACI chat request"))
+		}
+	}
+	return rewriteModelInBody(contentType, body, ep.contentType, model)
+}
+
 // endpointHandler shares request normalization, routing, accounting, and
 // inference with Explore. The optional observer belongs to that one request
 // and receives its E2EE outcome. TLS-binding providers also return the
@@ -1788,7 +1799,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		promptCacheKey := selectors.PromptCacheKey
 		ctx = tinfoil.WithPromptCacheKey(ctx, promptCacheKey)
 
-		body, err = rewriteModelInBody(r.Header.Get("Content-Type"), body, ep.contentType, upstreamModel)
+		body, err = ep.normalizeModel(prov, r.Header.Get("Content-Type"), body, upstreamModel)
 		if err != nil {
 			// This error log is the WARN+ block record for request normalization failures.
 			s.log().ErrorContext(ctx, "rewrite model in body", "provider", prov.Name, "model", upstreamModel, "err", err)

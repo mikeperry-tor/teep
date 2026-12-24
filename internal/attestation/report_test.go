@@ -123,14 +123,14 @@ func allExcept(exclude ...string) []string {
 // BuildReport-level tests (cross-cutting concerns)
 // ---------------------------------------------------------------------------
 
-// TestBuildReportFactorCount ensures exactly 44 factors are produced.
+// TestBuildReportFactorCount ensures exactly 45 factors are produced.
 func TestBuildReportFactorCount(t *testing.T) {
 	nonce := NewNonce()
 	raw := buildMinimalRaw(nonce, validSigningKey(t))
 	report := BuildReport(&ReportInput{Provider: "venice", Model: "test-model", Raw: raw, Nonce: nonce, AllowFail: DefaultAllowFail})
 
-	if len(report.Factors) != 44 {
-		t.Errorf("factor count: got %d, want 44", len(report.Factors))
+	if len(report.Factors) != 45 {
+		t.Errorf("factor count: got %d, want 45", len(report.Factors))
 	}
 }
 
@@ -204,8 +204,8 @@ func TestBuildReportInapplicableOverride(t *testing.T) {
 
 	// NotApplicable factors must not appear in the score denominator.
 	scoreDenom := report.Passed + report.Failed + report.Skipped
-	if report.NotApplicableCount != 17 {
-		t.Errorf("NotApplicableCount: got %d, want 17", report.NotApplicableCount)
+	if report.NotApplicableCount != 18 {
+		t.Errorf("NotApplicableCount: got %d, want 18", report.NotApplicableCount)
 	}
 	if scoreDenom+report.NotApplicableCount != len(report.Factors) {
 		t.Errorf("score denominator (%d) + N/A (%d) != total factors (%d)",
@@ -2741,15 +2741,15 @@ func TestBuildReportGatewayFactorCount(t *testing.T) {
 		GatewayNonce:    gatewayNonce,
 	})
 
-	// Base 44 + 15 gateway factors = 59
+	// Base 45 + 15 gateway factors = 60
 	// Gateway factors: gateway_nonce_match, gateway_tee_quote_present,
 	// gateway_tee_quote_structure, gateway_tee_cert_chain, gateway_tee_quote_signature,
 	// gateway_tee_debug_disabled, gateway_tee_measurement, gateway_tee_hardware_config,
 	// gateway_tee_boot_config, gateway_tee_reportdata_binding,
 	// gateway_compose_binding, gateway_cpu_id_registry, gateway_event_log_integrity,
 	// gateway_tee_tcb_current, gateway_tee_tcb_not_revoked
-	if len(report.Factors) != 59 {
-		t.Errorf("factor count with gateway: got %d, want 59", len(report.Factors))
+	if len(report.Factors) != 60 {
+		t.Errorf("factor count with gateway: got %d, want 60", len(report.Factors))
 		for _, f := range report.Factors {
 			t.Logf("  [%s] %s: %s", f.Status, f.Name, f.Detail)
 		}

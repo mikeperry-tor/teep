@@ -647,6 +647,17 @@ func decryptCompletionChoice(choice map[string]json.RawMessage, session Decrypto
 // Actual provider paths: /v1/chat/completions and /v1/completions (NEAR) or
 // /api/v1/chat/completions (Venice).
 func DecryptSSEChunk(data string, session Decryptor, endpoint EndpointType) (string, error) {
+	if v2, ok := session.(*ACIv2Session); ok {
+		full, err := decryptACIv2Chunk(data, v2, endpoint)
+		if err != nil {
+			return "", err
+		}
+		out, err := json.Marshal(full)
+		if err != nil {
+			return "", fmt.Errorf("marshal decrypted SSE chunk: %w", err)
+		}
+		return string(out), nil
+	}
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(data), &full); err != nil {
 		return "", fmt.Errorf("parse SSE chunk JSON: %w", err)
@@ -654,10 +665,6 @@ func DecryptSSEChunk(data string, session Decryptor, endpoint EndpointType) (str
 
 	if _, failed := full["error"]; failed {
 		return "", errors.New("upstream SSE error event")
-	}
-
-	if v2, ok := session.(*ACIv2Session); ok {
-		return decryptACIv2Chunk(full, v2, endpoint)
 	}
 
 	choicesRaw, ok := full["choices"]
@@ -717,18 +724,24 @@ func DecryptSSEChunk(data string, session Decryptor, endpoint EndpointType) (str
 
 // decryptACIv2Chunk decrypts one chat SSE chunk with an E2EE v2 session and
 // returns it with plaintext substituted.
-func decryptACIv2Chunk(full map[string]json.RawMessage, session *ACIv2Session, endpoint EndpointType) (string, error) {
+func decryptACIv2Chunk(data string, session *ACIv2Session, endpoint EndpointType) (map[string]json.RawMessage, error) {
 	if endpoint != EndpointChat {
-		return "", fmt.Errorf("%w: E2EE v2 is defined only for chat completions", ErrDecryptionFailed)
+		return nil, fmt.Errorf("%w: E2EE v2 is defined only for chat completions", ErrDecryptionFailed)
+	}
+	if session.IsV21() {
+		return session.DecryptResponseObject([]byte(data), true)
+	}
+	var full map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &full); err != nil {
+		return nil, fmt.Errorf("parse SSE chunk JSON: %w", err)
+	}
+	if _, failed := full["error"]; failed {
+		return nil, errors.New("upstream SSE error event")
 	}
 	if err := session.DecryptChunk(full); err != nil {
-		return "", err
+		return nil, err
 	}
-	out, err := json.Marshal(full)
-	if err != nil {
-		return "", fmt.Errorf("marshal decrypted SSE chunk: %w", err)
-	}
-	return string(out), nil
+	return full, nil
 }
 
 // plaintextChunkContent returns the string fields and the metadata of the
@@ -750,6 +763,11 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 			return nil, meta, fmt.Errorf("parse finish reason: %w", err)
 		}
 	}
+	if raw := choices[0]["logprobs"]; len(raw) > 0 && !IsJSONNull(raw) {
+		if err := json.Unmarshal(raw, &meta.Logprobs); err != nil {
+			return nil, meta, errors.New("invalid decrypted logprobs")
+		}
+	}
 	deltaRaw, ok := choices[0]["delta"]
 	if !ok || IsJSONNull(deltaRaw) {
 		return result, meta, nil
@@ -757,6 +775,11 @@ func plaintextChunkContent(full map[string]json.RawMessage) (map[string]string, 
 	var delta map[string]json.RawMessage
 	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
 		return nil, meta, fmt.Errorf("parse delta object: %w", err)
+	}
+	if raw := delta["tool_calls"]; len(raw) > 0 && !IsJSONNull(raw) {
+		if err := json.Unmarshal(raw, &meta.ToolCalls); err != nil {
+			return nil, meta, errors.New("invalid decrypted tool calls")
+		}
 	}
 	for key, raw := range delta {
 		if IsNonEncryptedField(key) {
@@ -795,6 +818,13 @@ func collectOriginalStringFields(delta map[string]json.RawMessage) map[string]st
 // plaintext string, together with metadata from that same decrypted delta.
 // The endpoint parameter identifies the proxy route kind (currently only EndpointChat is supported).
 func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointType) (map[string]string, chunkMeta, error) {
+	if v2, ok := session.(*ACIv2Session); ok {
+		full, err := decryptACIv2Chunk(data, v2, endpoint)
+		if err != nil {
+			return nil, chunkMeta{}, err
+		}
+		return plaintextChunkContent(full)
+	}
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(data), &full); err != nil {
 		return nil, chunkMeta{}, fmt.Errorf("parse SSE chunk JSON: %w", err)
@@ -802,16 +832,6 @@ func decryptSSEChunkContent(data string, session Decryptor, endpoint EndpointTyp
 
 	if _, failed := full["error"]; failed {
 		return nil, chunkMeta{}, errors.New("upstream SSE error event")
-	}
-
-	if v2, ok := session.(*ACIv2Session); ok {
-		if endpoint != EndpointChat {
-			return nil, chunkMeta{}, fmt.Errorf("%w: E2EE v2 is defined only for chat completions", ErrDecryptionFailed)
-		}
-		if err := v2.DecryptChunk(full); err != nil {
-			return nil, chunkMeta{}, err
-		}
-		return plaintextChunkContent(full)
 	}
 
 	choicesRaw, ok := full["choices"]
@@ -1268,6 +1288,7 @@ func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 
 	fields := make(map[string]*strings.Builder)
 	toolCalls := make(map[int]*reassembledToolCall)
+	var logprobs map[string][]json.RawMessage
 	var finishReason string
 	var lastData string
 	var stats StreamStats
@@ -1276,8 +1297,12 @@ func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		if err := CheckSSEEvent(line); err != nil {
+		ignore, err := CheckStreamLine(line, session)
+		if err != nil {
 			return nil, stats, err
+		}
+		if ignore {
+			continue
 		}
 		data, isData := SSEData(line)
 		if !isData {
@@ -1307,6 +1332,16 @@ func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 			b.WriteString(v)
 		}
 
+		if meta.Logprobs != nil && logprobs == nil {
+			logprobs = make(map[string][]json.RawMessage)
+		}
+		for name, entries := range meta.Logprobs {
+			if logprobs[name] == nil && entries != nil {
+				logprobs[name] = entries
+				continue
+			}
+			logprobs[name] = append(logprobs[name], entries...)
+		}
 		for _, tc := range meta.ToolCalls {
 			if err := mergeToolCallDelta(toolCalls, tc); err != nil {
 				return nil, stats, fmt.Errorf("reassemble: %w", err)
@@ -1357,18 +1392,19 @@ func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 		finishReason = "stop"
 	}
 
+	choice := map[string]any{"index": 0, "message": msg, "finish_reason": finishReason}
+	if aci, ok := session.(*ACIv2Session); ok && aci.IsV21() && aci.v21.choiceIndex != nil {
+		choice["index"] = *aci.v21.choiceIndex
+	}
+	if logprobs != nil {
+		choice["logprobs"] = logprobs
+	}
 	resp := map[string]any{
 		"id":      responseMeta.ID,
 		"object":  "chat.completion",
 		"created": responseMeta.Created,
 		"model":   responseMeta.Model,
-		"choices": []map[string]any{
-			{
-				"index":         0,
-				"message":       msg,
-				"finish_reason": finishReason,
-			},
-		},
+		"choices": []map[string]any{choice},
 	}
 
 	result, err := json.Marshal(resp)
@@ -1389,6 +1425,7 @@ type reassembledToolCallFunc struct {
 
 // chunkMeta holds tool calls and finish metadata from a decrypted SSE chunk.
 type chunkMeta struct {
+	Logprobs     map[string][]json.RawMessage
 	ToolCalls    []json.RawMessage
 	FinishReason string
 }
@@ -1483,6 +1520,15 @@ func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, ses
 	var decryptErr error
 
 	process := func(line string) bool {
+		ignore, err := CheckStreamLine(line, session)
+		if err != nil {
+			WriteSSEError(w, flusher, "upstream stream failed")
+			decryptErr = fmt.Errorf("%w: %w", ErrRelayFailed, err)
+			return true
+		}
+		if ignore {
+			return false
+		}
 		if data, ok := SSEData(line); ok && data == "[DONE]" {
 			stats.EndMarkerSeen = true
 			if err := FinishSSE(scanner); err != nil {
@@ -1530,11 +1576,6 @@ func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, ses
 // error is terminal, and cryptographic failures also wrap ErrDecryptionFailed.
 // The endpoint identifies the proxy route kind; only EndpointChat is supported.
 func relaySSELine(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, line string, session Decryptor, endpoint EndpointType) (done bool, written int, err error) {
-	if err := CheckSSEEvent(line); err != nil {
-		WriteSSEError(w, flusher, "upstream stream failed")
-		return true, 0, fmt.Errorf("%w: %w", ErrRelayFailed, err)
-	}
-
 	data, isData := SSEData(line)
 	if !isData {
 		fmt.Fprintf(w, "%s\n", line)

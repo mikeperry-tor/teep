@@ -141,6 +141,13 @@ func (p *probeGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r := p.gw.ReadRequest(req.Header, body)
+	defer r.Zero()
+	r.ResponseHeaders(w.Header())
+	if req.Header.Get("X-E2ee-Version") == "2.1" {
+		if content, err := p.gw.DecryptRequestField(r, "messages.0.content", b.Messages[0].Content); err != nil || content != `"Say hello"` {
+			p.t.Error("invalid encrypted v2.1 probe")
+		}
+	}
 	built := p.gw.Stream(r, "chatcmpl-1", []string{"Hel", "lo"}, true)
 	p.stream = built
 	switch {
@@ -205,7 +212,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := &attestation.RawAttestation{
-			BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACICanonicalReport: true, ACIWorkloadKeysetDigest: gw.digest,
+			BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACICanonicalReport: true, ACIV2Permitted: true, ACIWorkloadKeysetDigest: gw.digest,
 			ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.gw.ReceiptPublicKeyHex()}},
 			ACIKeysetNotAfter: probeSessionExpires + 3600,
 		}
@@ -226,7 +233,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 			opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: upstream.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model", capture: capture})
 			ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
 			defer cancel()
-			got, retry, err := testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, pinned, client)
+			got, retry, err := testStandaloneInference(ctx, opts, route, raw, e2ee.NearModelKey{}, &attestation.VerificationReport{BackendFormat: attestation.FormatACI1, ACIV2Permitted: true, ACIPinnedSessions: pinned}, client)
 			lastRetry = retry
 			return got, capture, err
 		}
@@ -507,5 +514,87 @@ func checkProbePinRemoval(t *testing.T, got *standaloneProbe, err error) {
 	t.Helper()
 	if err != nil || got == nil || got.e2ee == nil || got.e2ee.Receipt == nil || !got.e2ee.Receipt.TransformationVerified {
 		t.Error("pin removal did not verify")
+	}
+}
+
+func TestStandalonePhalaCloudV21(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		gw := &probeGateway{t: t, gw: aciv2test.NewV21(t), digest: "sha256:" + strings.Repeat("aa", 32)}
+		ts := a.NewTLSServer(t, gw)
+		defer ts.Close()
+		route, err := provider.NewResolvedRoute(ts.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo)
+		identity, err := tlsct.NewTransportIdentity(route.Authority(), hex.EncodeToString(fp[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, tlsct.NewPooledTransport(), identity, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseIdleConnections()
+		raw := &attestation.RawAttestation{
+			BackendFormat: attestation.FormatACI1, SigningKey: gw.gw.PubKeyHex(), ACICanonicalReport: true, ACIWorkloadKeysetDigest: gw.digest,
+			ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.gw.ReceiptPublicKeyHex()}},
+			ACIKeysetNotAfter: probeSessionExpires + 3600,
+		}
+		report := &attestation.VerificationReport{BackendFormat: attestation.FormatACI1, ACIV21Key: gw.gw.X25519KeyHex(), ACIV21KeyID: "dstack-kms-e2ee-x25519-v1",
+			Factors:           []attestation.FactorResult{{Name: attestation.FactorACIX25519Derivation, Status: attestation.Fail}},
+			ACIPinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: probeSessionExpires - 3600, ExpiresAt: probeSessionExpires}}}
+		opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: ts.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model"})
+		for _, bad := range []bool{false, true} {
+			gw.configure(func(p *probeGateway) { p.streamBadTail = bad; p.signServed = true })
+			got, retry, err := testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, report, client)
+			if err != nil || retry || got == nil || got.e2ee == nil || (got.e2ee.Err != nil) != bad {
+				t.Fatalf("unexpected probe result, bad tail=%t, err=%v", bad, err)
+			}
+			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.Detail != "receipt verified, including the request hash" {
+				t.Errorf("receipt failed, bad tail=%t", bad)
+			}
+		}
+		report.TLSAuthority, report.TLSKeyFP = route.Authority(), hex.EncodeToString(fp[:])
+		report.Factors = append(report.Factors,
+			attestation.FactorResult{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
+			attestation.FactorResult{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: true})
+		for _, version := range []string{"2", "2.1"} {
+			t.Run("retry "+version, func(t *testing.T) {
+				testProbeRetrySuite(t, opts, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, version)
+			})
+		}
+	})
+}
+
+func testProbeRetrySuite(t *testing.T, opts *Options, route provider.ResolvedRoute, gw *probeGateway, initial verificationOutcome, version string) {
+	t.Helper()
+	gw.configure(func(p *probeGateway) { p.refuse = true })
+	before := gw.calls.Load()
+	refreshed := false
+	refresh := func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error) {
+		refreshed = true
+		next := initial.report.Clone()
+		if version == "2" {
+			next.ACIV2Permitted, next.ACIV21Key, next.ACIV21KeyID = true, "", ""
+		} else {
+			gw.configure(nil)
+		}
+		return verificationOutcome{report: next, raw: initial.raw}, nil
+	}
+	local := *opts
+	local.Offline = true // The local TLS server has no CT proof.
+	result, err := runTLSProbeAttempts(t.Context(), &local, &route, initial, refresh)
+	if err != nil || !refreshed || result.e2ee == nil {
+		t.Fatalf("refresh = %v, err = %v", refreshed, err)
+	}
+	calls := gw.calls.Load() - before
+	if version == "2" {
+		if calls != 1 || result.e2ee.Err == nil || !strings.Contains(result.e2ee.Err.Error(), "v2.1") || !result.report.Blocked() {
+			t.Fatalf("downgrade: calls %d, err %v", calls, result.e2ee.Err)
+		}
+	} else if calls != 3 || result.e2ee.Err != nil || result.e2ee.Receipt == nil || result.e2ee.Receipt.Err != nil || result.report.Blocked() {
+		t.Fatalf("retry: calls %d, err %v", calls, result.e2ee.Err)
 	}
 }

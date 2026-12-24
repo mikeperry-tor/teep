@@ -13,6 +13,21 @@ import (
 	"github.com/13rac1/teep/internal/provider/aci"
 )
 
+// ACISuiteRequirement records the minimum encryption suite for one request
+// across all attempts. ACI E2EE §10.1 forbids a retry with v2 after v2.1.
+type ACISuiteRequirement struct {
+	requireV21 bool
+}
+
+// Check applies the requirement before each encrypted ACI attempt.
+func (r *ACISuiteRequirement) Check(report *attestation.VerificationReport) error {
+	if r.requireV21 && report.ACIV21Key == "" {
+		return errors.New("the ACI retry requires an authenticated v2.1 key")
+	}
+	r.requireV21 = report.ACIV21Key != ""
+	return nil
+}
+
 // InferenceInput contains request data and the key from an acquired authorization.
 // Callers must authenticate the key before preparing an attempt.
 type InferenceInput struct {
@@ -20,6 +35,10 @@ type InferenceInput struct {
 	SigningKey    string                    // Non-NEAR protocol key.
 	BackendFormat attestation.BackendFormat // Format of the attestation that authorized SigningKey.
 	ModelKey      e2ee.NearModelKey         // NEAR key from the acquired authorization.
+	// The canonical keyset authorizes either v2 with SigningKey or v2.1 with the X25519 key.
+	ACIV2Permitted bool
+	ACIV21Key      string
+	ACIV21KeyID    string
 	// ACISessionIDs are the attested sessions of the acquired authorization;
 	// a Phala Cloud request pins them (aci.PinSessions).
 	ACISessionIDs     []string
@@ -38,6 +57,12 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 		return nil, e2ee.EncryptResult{}, errors.New("inference requires a resolved route")
 	}
 	if prov.ACISessions {
+		// Check the original bytes before pin insertion can change JSON strings.
+		if prov.E2EE && input.ACIV21Key != "" {
+			if err := e2ee.ValidateACIJSON(input.Body); err != nil {
+				return nil, e2ee.EncryptResult{}, errors.New("invalid ACI v2.1 request JSON")
+			}
+		}
 		// Every request of a provider with ACI/1 sessions is served only
 		// through a verified attested session; without one the request
 		// fails here.
@@ -95,7 +120,7 @@ func prepareInferenceRequest(ctx context.Context, prov *Provider, route Resolved
 }
 
 // ReceiptRequestHash returns the sha256 that request.received of an ACI/1
-// receipt must state for a prepared request: for E2EE v2, the restored
+// receipt must state for a prepared request: for E2EE v2 or v2.1, the restored
 // request that the session recorded; for a request without encryption, the
 // wire body, which the gateway hashes as received. It returns nil when teep
 // cannot reproduce the gateway's form, or for another encryption protocol.
@@ -122,7 +147,11 @@ func encryptInference(prov *Provider, input *InferenceInput) (e2ee.EncryptResult
 		}
 		return encryptor.EncryptRequestWithModelKey(input.Body, input.ModelKey, input.Endpoint)
 	}
-	return prov.Encryptor.EncryptRequest(input.Body, &attestation.RawAttestation{SigningKey: input.SigningKey, BackendFormat: input.BackendFormat, ACICanonicalReport: prov.ACISessions}, input.Endpoint)
+	return prov.Encryptor.EncryptRequest(input.Body, &attestation.RawAttestation{
+		SigningKey: input.SigningKey, BackendFormat: input.BackendFormat,
+		ACICanonicalReport: prov.ACISessions, ACIV2Permitted: input.ACIV2Permitted,
+		ACIV21Key: input.ACIV21Key, ACIV21KeyID: input.ACIV21KeyID,
+	}, input.Endpoint)
 }
 
 // SetEHBPHeaders sets EHBP headers on the upstream request.
@@ -141,6 +170,9 @@ func SetEHBPHeaders(req *http.Request, ehbp *e2ee.EHBPSession) {
 // only the Authorization header.
 func PrepareInferenceHeaders(req *http.Request, prov *Provider, session e2ee.Decryptor, meta *e2ee.ChutesE2EE, stream bool, endpointPath string, authenticated PreparationData) error {
 	if prov.Preparer == nil {
+		if _, ok := session.(*e2ee.ACIv2Session); ok {
+			return errors.New("ACI encryption requires a request preparer")
+		}
 		if prov.RoutesByModelKey {
 			return errors.New("a provider that routes by model key requires an authenticated request preparer")
 		}

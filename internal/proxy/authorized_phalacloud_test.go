@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
 	"github.com/13rac1/teep/internal/provider/phalacloud"
+	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 	"golang.org/x/net/http2"
 )
@@ -33,14 +35,15 @@ const authorizedSessionID = "4d849e211f7078bd8d27a748a7ac0ddfe164d2ef5c0e29e6e30
 
 // phalaCase is one exchange of TestAuthorizedPhalaCloudACIv2.
 type phalaCase struct {
-	duplicateDigest          bool
-	wantReceipt, wantRewrite exchangeCounts
-	name                     string
-	served                   string // X-ACI-Keyset-Digest; "" for none
-	refuse                   bool   // answer session_not_accepted
-	plain                    bool   // the client asks for a non-stream response
-	explore                  bool   // exercise the Explore handler with a non-stream request
-	roleOnly                 bool   // no encrypted response fields
+	v21, wrongVersion, reorder, tamperMAC bool
+	duplicateDigest                       bool
+	wantReceipt, wantRewrite              exchangeCounts
+	name                                  string
+	served                                string // X-ACI-Keyset-Digest; "" for none
+	refuse                                bool   // answer session_not_accepted
+	plain                                 bool   // the client asks for a non-stream response
+	explore                               bool   // exercise the Explore handler with a non-stream request
+	roleOnly                              bool   // no encrypted response fields
 	// receipt changes the receipt that the gateway signs; noReceiptID
 	// leaves out X-Receipt-Id, and receiptMissing answers HTTP 404 on
 	// every receipt GET.
@@ -146,6 +149,13 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 		failure := exchangeCounts{EnforcedFailures: 1}
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
 		for _, tc := range []phalaCase{
+			{name: "v2.1 stream", v21: true, served: testKeysetA, wantReceiptGET: true, wantRelayed: true, wantReceipt: pass, wantRewrite: allowed},
+			{name: "v2.1 reassembly", v21: true, plain: true, served: testKeysetA, wantReceiptGET: true, wantRelayed: true, wantReceipt: pass, wantRewrite: allowed},
+			{name: "v2.1 version mismatch", v21: true, wrongVersion: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
+			{name: "v2.1 metadata MAC", v21: true, tamperMAC: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
+			{name: "v2.1 reordered events", v21: true, reorder: true, served: testKeysetA, wantErr: true, ended: true, wantRelayed: true, wantReceipt: failure, wantReceiptGET: true},
+			{name: "v2.1 reordered held events", v21: true, plain: true, reorder: true, served: testKeysetA, wantErr: true, ended: true, wantReceipt: failure, wantReceiptGET: true},
+			{name: "v2.1 other request", v21: true, plain: true, served: testKeysetA, wantErr: true, wantReceipt: failure, wantReceiptGET: true, receipt: func(r *aciv2test.Receipt) { r.Request = []byte("{}") }},
 			{name: "verified digest", wantReceipt: pass, wantRewrite: allowed, served: testKeysetA, wantRelayed: true},
 			{name: "verified digest, non-stream", served: testKeysetA, plain: true, wantRelayed: true},
 			{name: "other digest", served: testKeysetB, wantErr: true, ended: true},
@@ -314,6 +324,8 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 			t.Errorf("request %s, Authorization %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
 		req := gw.ReadRequest(r.Header, body)
+		defer req.Zero()
+		req.ResponseHeaders(w.Header())
 		var b struct {
 			Messages []struct {
 				Content string `json:"content"`
@@ -348,7 +360,11 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 			_, _ = io.WriteString(w, `{"error":{"message":"none of the pinned sessions can serve this request","type":"session_not_accepted","code":null,"param":null}}`)
 			return
 		}
-		if got, err := gw.DecryptRequestField(req, "messages.0.content", b.Messages[0].Content); err != nil || got != "test" {
+		wantContent := "test"
+		if tc.v21 {
+			wantContent = `"test"`
+		}
+		if got, err := gw.DecryptRequestField(req, "messages.0.content", b.Messages[0].Content); err != nil || got != wantContent {
 			t.Errorf("messages.0.content = %q, %v", got, err)
 		}
 		var stream string
@@ -390,8 +406,23 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 		// not replace teep's.
 		w.Header().Set("Cache-Control", "max-age=60")
 		w.Header().Set("X-Accel-Buffering", "yes")
-		writePhalaStream(w, r, tc, stream)
+		writePhalaStream(w, r, tc, alterPhalaStream(w.Header(), tc, stream))
 	}
+}
+
+// Change only the delivered bytes after signing the original response.
+func alterPhalaStream(header http.Header, tc *phalaCase, stream string) string {
+	switch {
+	case tc.wrongVersion:
+		header.Set("X-E2ee-Version", "2")
+	case tc.tamperMAC:
+		return strings.Replace(stream, "chatcmpl-1", "chatcmpl-2", 1)
+	case tc.reorder:
+		parts := strings.SplitAfter(stream, "\n\n")
+		parts[0], parts[1] = parts[1], parts[0]
+		return strings.Join(parts, "")
+	}
+	return stream
 }
 
 // writePhalaStream writes the stream of one phalaCase: whole, cut, reset,
@@ -461,6 +492,12 @@ func checkPhalaResponse(t *testing.T, tc *phalaCase, rec *inferenceRecorder, rec
 	}
 	if tc.duplicateDigest && rec.Body.Len() != 0 {
 		t.Error("duplicate digest reached client delivery")
+	}
+	if tc.tamperMAC && (strings.Contains(rec.Body.String(), "Hel") || strings.Contains(rec.Body.String(), "chatcmpl-2")) {
+		t.Error("unverified event reached client")
+	}
+	if strings.Contains(rec.Body.String(), "e2ee_mac") {
+		t.Error("response MAC reached client")
 	}
 	if strings.Contains(rec.Body.String(), "plaintext-answer") {
 		t.Error("a plaintext answer reached the client")
@@ -555,7 +592,11 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	if tc.hangUpBeforeLaterTail || tc.hangUpBeforeTailClaim {
 		tc.hangUp = &atomic.Pointer[context.CancelFunc]{}
 	}
-	gw := aciv2test.New(t)
+	newGateway := aciv2test.New
+	if tc.v21 {
+		newGateway = aciv2test.NewV21
+	}
+	gw := newGateway(t)
 	var receipt atomic.Pointer[[]byte]
 	var receiptGETs atomic.Int32
 	upstream := authority.NewTLSServerWithConfig(t, phalaTestGateway(t, gw, tc, &receipt, &receiptGETs), func(ts *httptest.Server) {
@@ -589,29 +630,8 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		}
 	}
 	defer server.Close()
-	route, err := provider.NewResolvedRoute(upstream.URL, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	prov := &provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, BaseURL: upstream.URL, APIKey: "test", StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
-	key, err := route.AuthorizationKey(prov, "model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	report := &attestation.VerificationReport{
-		Provider: prov.Name, Model: "model", BackendFormat: attestation.FormatACI1, ACIKeysetDigest: testKeysetA,
-		ACISessionIDs:     []string{authorizedSessionID},
-		ACIPinnedSessions: []attestation.ACIPinnedSession{{ID: authorizedSessionID, EstablishedAt: authorizedSessionExpires - 3600, ExpiresAt: authorizedSessionExpires}},
-		ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.ReceiptPublicKeyHex()}},
-		ACIKeysetNotAfter: authorizedSessionExpires + 3600,
-		TLSAuthority:      route.Authority(), TLSKeyFP: hex.EncodeToString(fingerprint[:]),
-		Factors: []attestation.FactorResult{
-			{Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Deferred: true, Enforced: true},
-			{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: tc.enforceTransformation},
-			{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
-			{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true},
-		},
-	}
+	prov, key, report := phalaAuthorization(t, upstream.URL, fingerprint, gw, tc)
+	route := prov.StaticRoute
 	candidate, err := newAuthorization(key, report, gw.PubKeyHex(), true, false, testKeyPolicy(key.ProviderName()))
 	if err != nil {
 		t.Fatal(err)
@@ -709,4 +729,192 @@ func checkRelayHeaders(t *testing.T, h http.Header, nonStream bool) {
 			t.Errorf("client %s = %q, want %q", name, got, value)
 		}
 	}
+}
+
+func TestPhalaSuiteRefusesBeforeUserTraffic(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		var calls atomic.Int32
+		ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		defer ts.Close()
+		route, err := provider.NewResolvedRoute(ts.URL, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fp := sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo)
+		prov := &provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, BaseURL: ts.URL, APIKey: "test", StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
+		key, err := route.AuthorizationKey(prov, "model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := &authorizedRequest{provider: prov, route: route, key: key, body: []byte(`{"model":"model","messages":[{"role":"user","content":"test"}]}`), model: "model", path: "/v1/chat/completions", contentType: "application/json", endpoint: e2ee.EndpointChat}
+		for _, fixture := range []string{"phalacloud_aci/responses/0001_tee.redpill.ai_v1_aci_attestation.body", "phalacloud_aci_rapid/responses/0001_rapid.inference.phala.com_v1_aci_attestation.body"} {
+			data, err := os.ReadFile("../integration/testdata/current/" + fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := aci.ParseCanonical(t.Context(), data, prov.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := &attestation.VerificationReport{Provider: prov.Name, Model: "model", BackendFormat: attestation.FormatACI1, ACIV2Permitted: raw.ACIV2Permitted, ACIKeysetNotAfter: authorizedSessionExpires + 3600, ACISessionIDs: []string{authorizedSessionID}, TLSAuthority: route.Authority(), TLSKeyFP: hex.EncodeToString(fp[:]), Factors: []attestation.FactorResult{{Name: attestation.FactorTEEReportData, Status: attestation.Pass}}}
+			for _, force := range []bool{false, true} {
+				candidate, err := newAuthorization(key, report, raw.SigningKey, true, force, keyPolicyOf(prov))
+				if candidate != nil || err == nil || !strings.Contains(err.Error(), "v2.1") {
+					t.Fatal("expected suite refusal before publication")
+				}
+			}
+			// Inject the rejected material to test the independent send check.
+			server := newTLSBindingTestServerHandle()
+			server.authorizations = newAuthorizationStore(10, 2, time.Second)
+			identity, err := report.TransportIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			loadTestAuthorization(t, server.authorizations, key, &authorization{key: key, report: report, identity: identity, signingKey: raw.SigningKey})
+			_, err = server.inferAuthorized(t.Context(), newInferenceRecorder(), input)
+			server.Close()
+			if err == nil || !strings.Contains(err.Error(), "v2.1") || calls.Load() != 0 {
+				t.Errorf("expected suite refusal, sends=%d, err=%v", calls.Load(), err)
+			}
+		}
+	})
+}
+
+func phalaAuthorization(t *testing.T, url string, fingerprint [32]byte, gw *aciv2test.Gateway, tc *phalaCase) (*provider.Provider, provider.AuthorizationKey, *attestation.VerificationReport) {
+	t.Helper()
+	route, err := provider.NewResolvedRoute(url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &provider.Provider{Name: "phalacloud", ACISessions: true, AuthorizationKey: provider.AuthorizationKeyACIv2, BaseURL: url, APIKey: "test", StaticRoute: route, UsesTLSBinding: true, E2EE: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
+	key, err := route.AuthorizationKey(prov, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := &attestation.VerificationReport{
+		Provider: prov.Name, Model: "model", BackendFormat: attestation.FormatACI1, ACIV2Permitted: true, ACIKeysetDigest: testKeysetA,
+		ACISessionIDs:     []string{authorizedSessionID},
+		ACIPinnedSessions: []attestation.ACIPinnedSession{{ID: authorizedSessionID, EstablishedAt: authorizedSessionExpires - 3600, ExpiresAt: authorizedSessionExpires}},
+		ACIReceiptKeys:    []attestation.ACIReceiptKey{{KeyID: aciv2test.ReceiptKeyID, Algo: "ed25519", PublicKey: gw.ReceiptPublicKeyHex()}},
+		ACIKeysetNotAfter: authorizedSessionExpires + 3600,
+		TLSAuthority:      route.Authority(), TLSKeyFP: hex.EncodeToString(fingerprint[:]),
+		Factors: []attestation.FactorResult{
+			{Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Deferred: true, Enforced: true},
+			{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true, Enforced: tc.enforceTransformation},
+			{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
+			{Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true},
+		},
+	}
+	if tc.v21 {
+		report.ACIV2Permitted = false
+		report.ACIV21Key = gw.X25519KeyHex()
+		report.ACIV21KeyID = "dstack-kms-e2ee-x25519-v1"
+		report.Factors = append(report.Factors, attestation.FactorResult{Name: attestation.FactorACIX25519Derivation, Status: attestation.Fail})
+	}
+	return prov, key, report
+}
+
+func TestPhalaRetrySuite(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		for _, version := range []string{"2", "2.1"} {
+			t.Run("session "+version, func(t *testing.T) { testPhalaRetrySuite(t, a, version, false) })
+			t.Run("dial "+version, func(t *testing.T) { testPhalaRetrySuite(t, a, version, true) })
+		}
+	})
+}
+
+func testPhalaRetrySuite(t *testing.T, a *testtls.Authority, version string, failDial bool) {
+	t.Helper()
+	gw := aciv2test.NewV21(t)
+	tc := &phalaCase{v21: true, served: testKeysetA}
+	var requests, gets atomic.Int32
+	serve := phalaTestGateway(t, gw, tc, new(atomic.Pointer[[]byte]), &gets)
+	replace := make(chan func(), 1)
+	ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			n := requests.Add(1)
+			if r.Header.Get("X-E2ee-Version") != "2.1" {
+				t.Error("sent a weaker request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if !failDial && n == 1 {
+				(<-replace)()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = io.WriteString(w, `{"error":{"message":"refused","type":"session_not_accepted","code":null,"param":null}}`)
+				return
+			}
+		}
+		serve(w, r)
+	}))
+	defer ts.Close()
+	server := newTLSBindingTestServerHandle()
+	server.authorizations = newAuthorizationStore(10, 2, time.Second)
+	defer server.Close()
+	prov, key, report := phalaAuthorization(t, ts.URL, sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo), gw, tc)
+	makeCandidate := func() *authorization {
+		candidate, err := newAuthorization(key, report, gw.PubKeyHex(), true, false, testKeyPolicy(prov.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return candidate
+	}
+	first := loadTestAuthorization(t, server.authorizations, key, makeCandidate())
+	if version == "2" {
+		report.ACIV2Permitted, report.ACIV21Key, report.ACIV21KeyID = true, "", ""
+		report.ACIKeysetDigest = testKeysetB
+	}
+	next := makeCandidate()
+	// Another request replaces the authorization before the first attempt fails.
+	replace <- func() {
+		server.authorizations.deleteGeneration(key, first.generation)
+		value, _, err := server.authorizations.load(t.Context(), key, nil, nil, func(context.Context) (authorizationVerification, error) {
+			return authorizationVerification{candidate: next}, nil
+		})
+		if err != nil || value == nil {
+			t.Errorf("replacement failed: %v", err)
+		}
+	}
+	firstSends := int32(1)
+	if failDial {
+		firstSends = 0
+		failFirstPhalaDial(t, server, first, <-replace)
+	}
+	input := &authorizedRequest{provider: prov, route: prov.StaticRoute, key: key, body: []byte(`{"model":"model","stream":true,"messages":[{"role":"user","content":"test"}]}`), model: "model", stream: true, path: "/v1/chat/completions", contentType: "application/json", endpoint: e2ee.EndpointChat}
+	out, err := server.inferAuthorized(t.Context(), newInferenceRecorder(), input)
+	if version == "2" {
+		if err == nil || !strings.Contains(err.Error(), "v2.1") || requests.Load() != firstSends || gets.Load() != 0 {
+			t.Fatalf("downgrade: %v, sends %d, receipts %d", err, requests.Load(), gets.Load())
+		}
+	} else if err != nil || !out.e2eeConfirmed || requests.Load() != firstSends+1 || gets.Load() != 1 {
+		t.Fatalf("retry: %v, sends %d, receipts %d", err, requests.Load(), gets.Load())
+	}
+	if current, ok := server.authorizations.acquire(key); !ok || current.generation == first.generation {
+		t.Fatal("replacement lost")
+	}
+}
+
+func failFirstPhalaDial(t *testing.T, server *Server, first *authorization, replace func()) {
+	t.Helper()
+	base := tlsct.NewPooledTransport()
+	var failed atomic.Bool
+	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !failed.Swap(true) {
+			replace()
+			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	client, err := tlsct.NewSPKIPinnedHTTPClientWithTransport(0, base, first.identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := pinnedUpstreamKey{provider: first.key.ProviderName(), authority: first.identity.Authority()}
+	server.pinnedUpstreams.entries[key] = &pinnedUpstreamEntry{identity: first.identity, client: client, transport: base}
 }

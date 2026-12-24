@@ -163,14 +163,21 @@ func checkACIv2Response(resp *http.Response, raw *attestation.RawAttestation) er
 // readACIv2Stream reads and decrypts an E2EE v2 event stream that passed
 // checkACIv2Response.
 func readACIv2Stream(resp *http.Response, session *e2ee.ACIv2Session) *attestation.E2EETestResult {
+	if err := session.CheckResponseHeaders(resp.Header); err != nil {
+		return &attestation.E2EETestResult{Attempted: true, Err: err}
+	}
 	scanner, cleanup := e2ee.NewSSEScanner(resp.Body)
 	defer cleanup()
 	chunks := 0
 	seenDone := false
 	for scanner.Scan() {
 		line := scanner.Text()
-		if err := e2ee.CheckSSEEvent(line); err != nil {
+		ignore, err := e2ee.CheckStreamLine(line, session)
+		if err != nil {
 			return &attestation.E2EETestResult{Attempted: true, Err: err}
+		}
+		if ignore {
+			continue
 		}
 		data, isData := e2ee.SSEData(line)
 		if !isData {
@@ -197,9 +204,13 @@ func readACIv2Stream(resp *http.Response, session *e2ee.ACIv2Session) *attestati
 	if session.DecryptedFields() == 0 {
 		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("no encrypted content fields received in %d chunks", chunks)}
 	}
+	suite := "E2EE v2 secp256k1"
+	if session.IsV21() {
+		suite = "E2EE v2.1 X25519"
+	}
 	return &attestation.E2EETestResult{
 		Attempted: true,
-		Detail:    fmt.Sprintf("E2EE v2 secp256k1: %d encrypted fields decrypted across %d chunks", session.DecryptedFields(), chunks),
+		Detail:    fmt.Sprintf("%s: %d encrypted fields decrypted across %d chunks", suite, session.DecryptedFields(), chunks),
 	}
 }
 

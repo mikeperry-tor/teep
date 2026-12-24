@@ -51,9 +51,9 @@ func TestTestE2EE_ACIv2ServedKeysetDigest(t *testing.T) {
 				}))
 				defer ts.Close()
 				raw := &attestation.RawAttestation{
-					BackendFormat:           attestation.FormatACI1,
-					SigningKey:              gw.PubKeyHex(),
-					ACICanonicalReport:      true,
+					BackendFormat:      attestation.FormatACI1,
+					SigningKey:         gw.PubKeyHex(),
+					ACICanonicalReport: true, ACIV2Permitted: true,
 					ACIWorkloadKeysetDigest: verified,
 				}
 				got := testE2EE(context.Background(), raw, testProvider(t, "phalacloud", ts.URL), &config.Provider{APIKey: "key", BaseURL: ts.URL}, "TEE/m", false)

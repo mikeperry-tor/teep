@@ -32,6 +32,10 @@ An HTTP error alone does not prove that the provider did not process inference.
 
 ## Retry and invalidation decisions
 
+If an encrypted attempt selects ACI v2.1, both `serve` and `verify`
+require v2.1 for the rest of that request. A retry with a v2-only
+authorization fails before teep sends another inference request.
+
 | Outcome | Retry this request? | Shared authorization action |
 | --- | --- | --- |
 | Typed DNS error marked temporary or timed out, or a dial error, before any `GotConn` | At most once, if the context remains valid | Retain; acquire valid authorization again |

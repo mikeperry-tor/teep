@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -97,7 +98,7 @@ func testAuthorizedProxyFailure(t *testing.T, authority *testtls.Authority, fail
 	var wg sync.WaitGroup
 	for _, input := range inputs {
 		wg.Go(func() {
-			_, retry, err := server.authorizedAttempt(ctx, input)
+			_, retry, err := server.authorizedAttempt(ctx, input, &provider.ACISuiteRequirement{})
 			if err == nil || retry || !tlsct.IsTrustFailure(err) || tlsct.IsOriginTrustFailure(err) {
 				t.Errorf("proxy failure classification: retry=%v err=%v", retry, err)
 			}

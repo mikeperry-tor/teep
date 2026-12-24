@@ -2,6 +2,7 @@ package aci_test
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"maps"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/aci"
+	"github.com/13rac1/teep/internal/provider/phalacloud"
 )
 
 // The canonical report test vector is the body of a live request to
@@ -201,6 +205,9 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 		ACIKeyset:             aci.VerifyKeyset(raw, at, aci.GatewayPins()),
 		E2EEKeyBoundByGateway: true,
 	})
+	if !report.ACIV2Permitted || !raw.ACIV2Permitted {
+		t.Error("the authenticated v2-only keyset must remain eligible")
+	}
 	if report.ACIKeysetDigest != raw.ACIWorkloadKeysetDigest {
 		t.Errorf("report keyset digest %q, want %q", report.ACIKeysetDigest, raw.ACIWorkloadKeysetDigest)
 	}
@@ -230,12 +237,45 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 			t.Errorf("factor %s missing from the report", tc.name)
 		}
 	}
+	if !t.Failed() {
+		checkCanonicalEncryption(t, raw, report)
+	}
 	// The report carries no GPU evidence: the GPU nonce factor does not pass
 	// and is not enforced.
 	for _, f := range report.Factors {
 		if f.Name == attestation.FactorNvidiaClientNonce && (f.Status == attestation.Pass || f.Enforced) {
 			t.Errorf("%s = %v enforced=%v", f.Name, f.Status, f.Enforced)
 		}
+	}
+}
+
+func checkCanonicalEncryption(t *testing.T, raw *attestation.RawAttestation, report *attestation.VerificationReport) {
+	t.Helper()
+	body := []byte(`{"model":"qwen/qwen3.8-27b","messages":[{"role":"user","content":"test"}]}`)
+	if err := report.ValidateACISuite(); err != nil {
+		t.Fatal(err)
+	}
+	route, err := provider.NewResolvedRoute("https://tee.redpill.ai", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov := &provider.Provider{E2EE: true, ACISessions: true, Encryptor: aci.NewE2EE(), Preparer: phalacloud.NewPreparer("test")}
+	req, encrypted, err := provider.PrepareInference(t.Context(), prov, route, &provider.InferenceInput{
+		Body: body, SigningKey: raw.SigningKey, BackendFormat: report.BackendFormat,
+		ACIV2Permitted: report.ACIV2Permitted, ACIV21Key: report.ACIV21Key, ACIV21KeyID: report.ACIV21KeyID,
+		Path: "/v1/chat/completions", ContentType: "application/json", Endpoint: e2ee.EndpointChat,
+		ACISessionIDs: []string{strings.Repeat("1", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	defer encrypted.Session.Zero()
+	if req.Header.Get("X-E2ee-Version") != "2" || subtle.ConstantTimeCompare([]byte(req.Header.Get("X-Model-Pub-Key")), []byte(raw.SigningKey)) != 1 {
+		t.Error("v2 headers do not select the authenticated key")
+	}
+	if len(req.Header.Values("X-E2ee-Request-Key")) != 0 || provider.ReceiptRequestHash(&encrypted) == nil || encrypted.ACIForwardedHash == nil {
+		t.Error("v2 request carried a v2.1 header or lacked receipt hashes")
 	}
 }
 
@@ -263,5 +303,69 @@ func TestCheckServedKeysetDigest(t *testing.T) {
 	}
 	if differs, err := attestation.CheckServedKeysetDigest(nil, &attestation.VerificationReport{}); differs || err != nil {
 		t.Errorf("report without a canonical digest: differs=%v err=%v", differs, err)
+	}
+}
+
+func TestCanonicalSuiteSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, algo string
+		allowed    bool
+	}{
+		{"unsigned v2.1 advertisement", "", true},
+		{"shared key ID and v2 only advertisement", "x25519-aes-256-gcm-hkdf-sha256-v2.1", false},
+		{"unknown suite", "unknown", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := mutateCanonical(t, func(top map[string]any) {
+				caps := top["service_capabilities"].(map[string]any)
+				if tc.algo == "" {
+					caps["supported_e2ee_versions"] = []string{"2.1"}
+					return
+				}
+				caps["supported_e2ee_versions"] = []string{"2"}
+				ks := keysetMap(top)
+				keys := ks["e2ee_public_keys"].([]any)
+				extra := maps.Clone(keys[1].(map[string]any))
+				extra["algo"] = tc.algo
+				ks["e2ee_public_keys"] = append([]any{extra}, keys...)
+			})
+			raw, err := aci.ParseCanonical(t.Context(), body, "phalacloud")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw.ACIV2Permitted != tc.allowed {
+				t.Error("suite selection ignored the canonical keys")
+			}
+		})
+	}
+}
+
+// Select the normalized public key for encryption, while the keyset
+// digest still covers the exact field value supplied in the report.
+func TestCanonicalV21KeyEncoding(t *testing.T) {
+	var original string
+	body := mutateCanonical(t, func(top map[string]any) {
+		ks := keysetMap(top)
+		keys := ks["e2ee_public_keys"].([]any)
+		v21 := maps.Clone(keys[1].(map[string]any))
+		original = v21["public_key"].(string)
+		v21["algo"] = e2ee.ACIv21Algo
+		v21["public_key"] = "0x" + strings.ToUpper(original)
+		ks["e2ee_public_keys"] = append(keys, v21)
+	})
+	raw, err := aci.ParseCanonical(t.Context(), body, "phalacloud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.ACIV2Permitted || subtle.ConstantTimeCompare([]byte(raw.ACIV21Key), []byte(original)) != 1 {
+		t.Fatal("incorrect suite or X25519 key normalization")
+	}
+	at, err := time.Parse(time.RFC3339, canonicalTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := aci.VerifyKeyset(raw, at, aci.GatewayPins())
+	if result.Err != nil || result.KeysetDigestMatch || !result.CustodyChainValid {
+		t.Fatal("key encoding changed the custody decision or hid the changed keyset")
 	}
 }

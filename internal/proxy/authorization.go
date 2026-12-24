@@ -55,6 +55,11 @@ func newAuthorization(key provider.AuthorizationKey, report *attestation.Verific
 	if report.Blocked() && !force {
 		return nil, errors.New("authorization report is blocked")
 	}
+	if requireE2EE && policy.kind == provider.AuthorizationKeyACIv2 {
+		if err := report.ValidateACISuite(); err != nil {
+			return nil, err
+		}
+	}
 	identity, err := report.TransportIdentity()
 	if err != nil {
 		return nil, err

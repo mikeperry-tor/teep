@@ -236,42 +236,26 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorE2EECapable,
 		Tier:    2,
 		Summary: "Enclave key supports E2EE key exchange",
-		Description: "Validates that the enclave public key is a well-formed " +
-			"secp256k1 uncompressed point suitable for ECDH key exchange. " +
-			"When this passes, the proxy can establish an encrypted channel " +
-			"with the enclave using ECIES (Elliptic Curve Integrated " +
-			"Encryption Scheme).",
+		Description: "Checks the public key for the selected encryption protocol. " +
+			"Canonical ACI v2.1 requires a valid X25519 key in the verified keyset.",
 	},
 	{
 		Name:    attestation.FactorE2EEUsable,
 		Tier:    2,
 		Summary: "E2EE test inference succeeded",
-		Description: "Performs a live E2EE test inference using the attested " +
-			"signing key. Sends an encrypted request to the provider and " +
-			"validates that all response content fields (content, " +
-			"reasoning_content, reasoning) are properly encrypted " +
-			"in the SSE stream. Any unencrypted content field or decryption " +
-			"failure causes this factor to fail. Skipped when offline, when " +
-			"the provider does not support E2EE, or when no API key is set.",
+		Description: "Checks encrypted inference with the key for the selected protocol. " +
+			"Standalone verification can send a live probe. The proxy checks " +
+			"the response to user traffic. Clear content or a decryption error fails the check.",
 	},
 	{
 		Name:    attestation.FactorACIKeyCustody,
 		Tier:    2,
 		Summary: "ACI/1 key custody chain verified to an accepted KMS root",
-		Description: "ACI/1 specific: recomputes the workload keyset " +
-			"digest (SHA-256 over the JCS-canonicalized keyset), checks that " +
-			"the top-level signing_public_key is a member of the keyset " +
-			"e2ee_public_keys, and verifies the dstack-KMS custody chain — " +
-			"the app key signs the E2EE key's derivation purpose, the KMS " +
-			"root signs the app key together with the app id measured into " +
-			"the quote's RTMR3, and the recovered root must be an accepted " +
-			"dstack-KMS root. The gateway quote's REPORTDATA binds the same " +
-			"signing key (see gateway_tee_reportdata_binding), completing " +
-			"the chain from hardware to the key teep encrypts to. The keyset " +
-			"must be unexpired and expire at most 365 days after the " +
-			"verification time. Not applicable for non-ACI/1 formats. Always " +
-			"enforced (never added to allow_fail) because it is verifiable " +
-			"from data already present in the attestation response.",
+		Description: "Checks the workload keyset digest, signing key membership " +
+			"and expiry within 365 days. Verifies the KMS signature chains " +
+			"against accepted roots and the measured application ID. For v2.1 " +
+			"the second chain covers a secp256k1 counterpart. See " +
+			"aci_x25519_derivation for the missing link to the X25519 key.",
 	},
 	{
 		Name:    attestation.FactorACIBackendNamed,
@@ -334,6 +318,13 @@ var factorRegistry = []factorInfo{
 		Description: "For a signed ACI receipt, teep compares the final request hash with the body after removing session constraints. " +
 			"Other rewrites and unknown serialization fail this check. Phala Cloud allows this failure by default. " +
 			"The separate receipt check still requires forwarding evidence and a pinned session.",
+	},
+	{
+		Name:    attestation.FactorACIX25519Derivation,
+		Tier:    2,
+		Summary: "Cannot verify KMS derivation of the ACI X25519 key",
+		Description: "The quote binds the X25519 key. The KMS signs a secp256k1 counterpart. " +
+			"The signatures do not prove that both keys derive from the same secret. Phala Cloud allows this finding by default.",
 	},
 	// Tier 3: Supply Chain & Channel Integrity
 	{
@@ -672,10 +663,11 @@ var factorRegistry = []factorInfo{
 	{
 		Name:    attestation.FactorEvidenceVerified,
 		Tier:    4,
-		Summary: "Every supplied quote had a verification result",
+		Summary: "All required evidence has a verifier",
 		Description: "Fails when attestation evidence was fetched but no verifier " +
 			"produced a result for it, which would otherwise drop the factors that " +
-			"assess that evidence and leave a shorter, all-passing report. Kept out " +
+			"assess that evidence and leave a shorter, all-passing report. Also fails " +
+			"when a canonical ACI keyset requires an unsupported encryption suite. Kept out " +
 			"of KnownFactors on purpose: no allow_fail list can reach it.",
 	},
 }

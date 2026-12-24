@@ -125,9 +125,12 @@ Phala Cloud uses the authorization store: the canonical ACI/1 report binds
 the TLS key of the base URL host, and its pool is keyed by that key. An ACI/1
 workload keyset `not_after` is the lifetime of its keys, not an expiry of the
 evidence: send no new request under the keyset from its `not_after` on, and
-verify again for the next request. Each
-request also uses a fresh E2EE v2 session to the authorized gateway key and
-pins the attested sessions that the authorization verified; a refusal of
+verify again for the next request. Each encrypted request uses a fresh
+v2 or v2.1 session with the suite and key of that authorization.
+V2.1 requires a reproducible restored request hash before dispatch.
+Teep checks each v2.1 event MAC before releasing its content. Only the
+final receipt checks the complete sequence of bytes.
+Each request pins the attested sessions that the authorization verified. A refusal of
 the pinned sessions (`session_not_accepted`) ends the generation.
 A successful response with a missing, repeated or different `X-ACI-Keyset-Digest`
 fails before it is relayed and ends the authorization generation: a
@@ -212,7 +215,7 @@ failure and teep decrypted at least one response field of it. The field is
 encrypted to the request's key and read over the attested TLS connection,
 which is the same evidence as a complete response. The request keeps
 `status=canceled`. Other providers record it only after a complete response;
-for ACI/1 E2EE v2 that includes the receipt check.
+for canonical ACI encryption that includes the receipt check.
 
 In `serve`, teep checks the actual response without sending a test chat.
 Standalone `verify` can send a diagnostic request. A cached E2EE success
@@ -516,7 +519,7 @@ successful relay must also decrypt at least one response field; because Venice
 is not TLS-bound and `DecryptVenice` uses a sender key carried in the
 ciphertext, a decrypted field shows a reply encrypted to the request's key, not
 proof that the TEE produced it.
-For ACI/1 E2EE v2, Explore reports active encryption only when the relay
+For canonical ACI encryption, Explore reports active encryption only when the relay
 decrypted a response field and all required receipt checks passed.
 Accumulate phase durations across
 attempts and include the resolved authority in model metrics. Do not perform another discovery or authorization
@@ -580,7 +583,7 @@ discovery finishes; that operation must not race with capture collection.
 | --- | --- | --- |
 | NEAR direct | Attested TLS SPKI and NEAR request encryption | Immutable route, atomic authorization, shared pinned HTTP transport |
 | NEAR cloud | Attested gateway TLS SPKI plus backend encryption key | Immutable gateway route, gateway and backend verification, atomic authorization, shared pinned HTTP transport |
-| Phala Cloud | Attested gateway TLS SPKI, ACI/1 keyset `not_after`, and E2EE v2 | Immutable gateway route, canonical ACI/1 verification, atomic authorization, shared pinned HTTP transport |
+| Phala Cloud | Attested gateway TLS SPKI, ACI/1 keyset `not_after`, and E2EE v2.1 or v2 | Immutable gateway route, canonical ACI/1 verification, atomic authorization, shared pinned HTTP transport |
 | Tinfoil direct and cloud | Attested TLS SPKI and EHBP encryption key | Immutable route, atomic authorization, shared pinned HTTP transport |
 | Other providers (Venice, Chutes, NanoGPT) | Provider-specific attestation and E2EE mechanisms | Existing generic verification and cache path; does not use the atomic authorization implementation above |
 

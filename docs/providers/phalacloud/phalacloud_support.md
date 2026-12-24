@@ -8,6 +8,11 @@ is in [ACI/1 Gateway: Attested Gateway, Unattested Inference Host](../../attesta
 and the limits of the ACI/1 specification are in
 [ACI/1 Specification: Assurance Limits and Deployment Requirements](../../attestation_gaps/aci_specification.md).
 
+**The authenticated keyset selects the encryption suite.** The standard
+and rapid captures require v2.1. They contain historical v2 exchanges.
+The [standard gateway comparison](../../plans/venice_2026-12-25/README.md#phala-cloud-v21)
+covers one model. Rapid v2.1 operation remains unconfirmed. See [TLS and E2EE](#tls-and-e2ee).
+
 ## Configuration
 
 ```toml
@@ -51,11 +56,11 @@ depth; any other format, also the variants of the compatibility route
   `gateway_tee_reportdata_binding`, enforced). teep recomputes the keyset
   digest from the keyset, so the quote binds every keyset field: the E2EE,
   receipt and TLS keys and `not_after`.
-- The E2EE key is the single keyset entry of the E2EE v2 secp256k1 suite.
+- The keyset must include exactly one v2 secp256k1 key for custody checks.
   teep rejects duplicate entries even if the first entry has an empty key.
 - The report echoes no nonce: `nonce_match` and `gateway_nonce_match` fail
   and are allowed. Freshness rests on `gateway_tee_reportdata_binding`.
-- `aci_key_custody` verifies the dstack-KMS custody chain of the E2EE key to
+- `aci_key_custody` verifies the dstack-KMS chain of the secp256k1 key to
   an accepted pair of KMS root and gateway app id of the private-ai-gateway,
   which Venice and NanoGPT also use (`aci.GatewayPins`). A root is accepted
   only with the app ids of its own pair.
@@ -278,7 +283,8 @@ apart. Then `aci.VerifyReceipt` checks:
 4. `response.returned.body_hash` is the sha256 of the response bytes that
    teep received.
 5. `request.received.body_hash` is the sha256 of the request that the
-   gateway restored (E2EE v2 §8), when teep can reproduce it (see below).
+   gateway restored (E2EE v2 §8). V2.1 requires this comparison. For v2,
+   teep checks it when it can reproduce the request (see below).
 6. Exactly one `upstream.verified` event states `result: "verified"`
    and `required: true`. Its `model_id` matches the receipt model exactly
    and its pinned session covers `served_at`. Teep has no trusted alias
@@ -317,17 +323,13 @@ recalled. The receipt fetch and check run under a context that teep owns,
 bounded to 30 seconds, so a client that hangs up does not decide their
 result.
 
-For Phala Cloud streams, per-response authenticity is reactive, not
-preventive. Streamed content reaches the client before its receipt is
-checked. The check finds a forged or altered stream after it was
-delivered, and ends the authorization generation; it does not prevent the
-delivery. A gateway can deliver one forged stream in this way once per
-verification: the next request verifies again, and a gateway that passes
-the verification can do it again. A non-stream response is held until its
-receipt verifies, so it is not delivered before the check. The gateway
-publishes no signed statement about a stream before its end, so a client
-that leaves early cannot check what it received (see [relay and compatibility-route gaps](../../attestation_gaps/aci_gateway.md#relay-and-compatibility-route-gaps) of
-the [gateway gap document](../../attestation_gaps/aci_gateway.md)).
+For v2.1, teep verifies a MAC on each event before delivery. A MAC
+covers one encrypted object and its metadata. It cannot establish the
+order or completeness of the stream. Only the final receipt covers those
+bytes together. For v2, the receipt also supplies response authentication
+beyond the pinned TLS channel. A failed check cannot withdraw content
+already delivered. A gateway that controls the signing key can make
+false statements about its own behavior.
 
 When the relay of a stream fails after content went out, teep names the
 client only from positive evidence:
@@ -359,11 +361,10 @@ client only from positive evidence:
   30 seconds, so a gateway that ended its stream badly but signed what it
   sent still verifies, and checks the receipt against every byte read from
   the gateway; the receipt fetch then has its own bound of 30 seconds. The
-  upstream request runs 30 seconds longer than teep's attempt deadline,
-  which bounds the relay and the writes, so this read works after teep's
-  own deadline too. A stream must end within those 30 seconds after teep's
-  attempt deadline (30 minutes for a stream), and within 1 MiB after the
-  relay stopped; a longer one is the gateway's failure, also when it is
+  upstream request can run 2 minutes past the attempt deadline to
+  allow a drain after a client disconnect. The attempt deadline
+  limits the relay and client writes. The separate read after a relay
+  failure must finish within 30 seconds and 1 MiB of the relay stop; a longer one is the gateway's failure, also when it is
   honest. The upstream attempt does not
   run on the client's context: teep claims it for this read first, so a
   client that closes when it reads teep's error event does not cut the
@@ -443,7 +444,8 @@ The request hash: the gateway parses the wire body with serde_json, keeping
 the member order, puts the plaintext in place of each ciphertext, and writes
 the result with `serde_json::to_vec`. teep writes the same form
 (`aci.RestoredRequestHash`). Without E2EE, the gateway hashes the wire body
-as received, and so does teep. teep does not check the request hash when
+as received, and so does teep. V2.1 refuses the request before sending
+if teep cannot reproduce the restored hash. V2 omits that comparison when
 the body has a value on which Go and serde_json can write different bytes:
 a number that is not an integer within i64 or u64 or a decimal fraction in
 shortest form (magnitude 1e-4 to 1e15, at most 15 significant digits),
@@ -487,7 +489,33 @@ fail).
 
 ## TLS and E2EE
 
-teep encrypts Phala Cloud chat requests with E2EE v2 of the gateway, the
+[Section 10.1](https://github.com/Dstack-TEE/private-ai-gateway/blob/2b840d6ce5b4a842fa5a0cb8b96daf517c7662b6/spec/e2ee-v2.md#L309-L328)
+requires v2.1 if any entry in the quote-bound keyset lists it. A shared
+key ID or a different unsigned version list cannot change this requirement.
+Teep verifies both KMS signature chains against the accepted root and
+application. The X25519 role must identify the selected public key.
+The KMS signs that role's secp256k1 counterpart. The separate
+`aci_x25519_derivation` factor fails because the gateway does not prove
+[X25519 derivation](../../attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody).
+Phala Cloud allows that failure by default. Remove the factor from the
+effective `allow_fail` list to require proof. Missing keys, an unsupported
+suite or an invalid binding still prevent encrypted requests.
+
+When the keyset also lists [OHTTP](https://github.com/Dstack-TEE/private-ai-gateway/blob/2b840d6ce5b4a842fa5a0cb8b96daf517c7662b6/spec/ohttp-e2ee.md#21-the-gateway-key),
+teep requires a separate v2.1 key. It checks the lowercase hex encoding,
+X-Wing public key components, hash-derived identifier and single
+HKDF-SHA256 and AES-256-GCM pair. The current and next configurations
+must have distinct wire identifiers and unique keyset IDs. Both stay
+in the signed digest. Teep does not select OHTTP for inference or
+verify custody of the OHTTP private key.
+
+A v2.1 session uses a fresh request secret, binds the reply key and
+authenticates each JSON response object. See [field coverage](../../api_support.md#canonical-aci-v21).
+The standalone probe uses encryption even if the operator configures
+`serve` for pinned TLS only. teep never changes modes on failure.
+
+When all entries use known v2 suites, teep encrypts Phala Cloud chat
+requests with E2EE v2 of the gateway, the
 secp256k1 suite, to the gateway E2EE key that the gateway quote binds
 (`gateway_tee_reportdata_binding`, `aci_key_custody`). E2EE is enabled by
 default. The field coverage and the fail-closed rules are in
@@ -503,8 +531,7 @@ inference connections are pinned to that key before any request bytes are
 sent, with the pool rules of the
 [transport reference](../../transport/README.md). The report is
 service-scoped, so one authorization identity serves every model of the
-host. E2EE v2 makes responses confidential; the receipt check
-authenticates them (see [Receipts](#receipts)), and the TLS pin keeps a
+host. The receipt check authenticates complete responses (see [Receipts](#receipts)), and the TLS pin keeps a
 party that holds only another certificate for the host off the path. Phala
 Cloud requests use the user's API key, so teep can fetch their receipts
 (ACI/1 §7.6).
@@ -524,7 +551,8 @@ is enforced, and with the GPU signature and nonce factors, because the
 report carries no GPU evidence, and `nonce_match` and
 `gateway_nonce_match`, because the report echoes no nonce, and
 `aci_session_host_attested`, because the evidence of a NEAR AI gateway
-session does not cover the model host.
+session does not cover the model host. Phala Cloud also allows failures
+of `aci_request_transformation_verified` and `aci_x25519_derivation`.
 The report carries no quote of the inference host, so its factors (the
 `tee_*` factors, `compose_binding`, `event_log_integrity` and the `nvidia_*`
 factors) fail and are allowed, also when the session audit made a check of
@@ -546,15 +574,15 @@ a successful transformation.
 
 ## Known limitations
 
-- `teep verify` tests E2EE with one chat completion, called the probe. It
+- With an eligible keyset, `teep verify` tests E2EE with one chat completion, called the probe. It
   sends no probe to the four Phala Cloud models whose output modality is not
   text, and it logs a warning. Those models are
   `black-forest-labs/flux.2-klein-4b`, `openai/whisper-large-v3`,
   `mistralai/voxtral-small-24b-2507` and `jaredpalmer/kev-4b`, listed in
   `unprobedKinds` in
   [`internal/provider/phalacloud/kinds.go`](../../../internal/provider/phalacloud/kinds.go).
-  `e2ee_usable` (allowed to fail) and `aci_receipt_verified` (enforced) stay
-  skipped and do not block. A model that is not in that table gets the
+  `e2ee_usable` and `aci_request_transformation_verified` (allowed to fail)
+  and `aci_receipt_verified` (enforced) stay skipped and do not block. A model that is not in that table gets the
   probe. `teep serve` has no path for the endpoints of these models. See
   [Phala Cloud Model Endpoints: No Endpoint Field in the Model List](../../attestation_gaps/phalacloud_model_endpoints.md).
 - For a model whose gateway session is replaced at each re-verification,
@@ -577,25 +605,29 @@ a successful transformation.
   evidence.
   `aci_session_host_attested` fails for it and is allowed to fail. See
   [ACI Gateway: Inference Host and Upstream Gaps](../../attestation_gaps/aci_gateway.md#inference-host-and-upstream-gaps).
-- E2EE v2 encrypts only message content in requests. Teep refuses
+- With v2-only keysets, E2EE encrypts only message content in requests. Teep refuses
   [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway),
   including nonempty `messages[].reasoning` and `messages[].reasoning_content`.
   Teep also refuses responses with tool calls.
-  Not encrypted: the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext.
+  Not encrypted: the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and other
+  [supported request parameters](../../api_support.md#aci-chat-request-fields).
+  Teep refuses unknown request fields when ACI encryption is enabled.
 - A stream is relayed before teep checks its receipt. A failed or missing
   check is reported after delivery: it is logged and ends the authorization
   generation. It does not withdraw the content that the client has.
-- teep does not check the request hash of a request with a value that
+- With v2-only keysets, teep omits the request hash check for a value that
   serde_json can write in another form (see [Receipts](#receipts)).
-- `teep verify --reverify` does not check the recorded receipt again. A
-  recorded receipt failure stays a failure. A recorded pass becomes a
-  deferred skip that quotes the recorded verdict, because a factor does not
-  pass on a check that did not run, so a replayed report differs from the
-  live one in that line and in the score. Checking the receipt again needs
-  the restored request and the pinned sessions, which a capture does not
-  hold yet.
+- Replay keeps recorded failures. It cannot verify a receipt again or
+  establish successful v2.1 decryption from a recorded verdict. A capture
+  does not contain the request secret.
 
 ## Test coverage
+
+- [Pinned protocol vectors](../../../internal/e2ee/aciv21_test.go) cover
+  both buffered and streaming v2.1 objects. The [proxy](../../../internal/proxy/authorized_phalacloud_test.go)
+  and [standalone probe](../../../internal/verify/tls_probe_phalacloud_test.go)
+  use controlled TLS exchanges with signed receipts. These tests cannot
+  establish support on a deployed gateway.
 
 - `TestParseCanonical`, `TestParseCanonicalRefusesMalformedReports`,
   `TestStatementReportDataVerifier`, `TestBuildReportCanonicalBody` and

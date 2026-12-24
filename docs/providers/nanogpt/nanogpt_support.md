@@ -140,8 +140,9 @@ are in
 NanoGPT must forward the E2EE v2 headers, the encrypted fields and the
 model name to the gateway unchanged: the gateway decrypts a request field
 only under the model and request context that teep encrypted it with, and a
-plaintext response fails. E2EE v2 keeps the content confidential against
-NanoGPT but does not authenticate the response against it: NanoGPT can
+plaintext response fails. E2EE v2 protects encrypted request fields.
+The request does not bind the reply key. NanoGPT can substitute its
+own `X-Client-Pub-Key` and read the response. It can also
 encrypt response fields of its own to teep's public key, or drop, reorder
 and repeat chunks, and teep cannot detect it until it verifies the signed
 ACI receipt. Under ACI/1 §7.6 a receipt is fetched with the API key that
@@ -167,22 +168,21 @@ Venice (`ACIDefaultAllowFail`) and the two nonce factors. Other formats keep `Na
 ## Known limitations
 
 - For an ACI/1 model, the machine that runs the model is not attested, and
-  NanoGPT is an unattested hop in front of the gateway. With E2EE it sees
-  the message content and generated content only as ciphertext, but it sees
-  the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and the other request parameters, including provider-specific prompt fields, which pass in plaintext.
+  NanoGPT is an unattested hop in front of the gateway. With E2EE it still sees
+  the top-level `model`, `messages[].name`, `stop`, `tool_choice` and the top-level `function_call` (which name a function), and other
+  [supported request parameters](../../api_support.md#aci-chat-request-fields).
+  Teep refuses unknown request fields when ACI encryption is enabled.
 - teep does not check `X-ACI-Keyset-Digest` on NanoGPT responses: the
   gateway variant binds the signing key, not the keyset digest, so teep
   has no hardware-bound digest to compare with.
-- NanoGPT can forge, drop, reorder or repeat response content: E2EE v2
-  responses are not authenticated against it.
+- NanoGPT can read, forge, drop, reorder or repeat responses under v2.
 - E2EE v2 encrypts only message content in requests. Teep refuses
   [unsupported free text](../../api_support.md#phala-cloud-and-nanogpt-e2ee-v2-of-the-private-ai-gateway),
   including nonempty `messages[].reasoning` and `messages[].reasoning_content`.
   Teep also refuses responses with tool calls.
 - E2EE is off by default for NanoGPT, so NanoGPT's servers read the
-  prompt. With `e2ee = true` it provides confidentiality only: NanoGPT
-  relays the content as ciphertext but can forge responses, and teep cannot
-  fetch NanoGPT's receipts.
+  prompt. With `e2ee = true` teep sends message content as ciphertext.
+  Teep cannot fetch NanoGPT's receipts.
 - NanoGPT does not forward E2EE v2: a live E2EE v2 request on 2026-10-30 (`TEE/gemma-4-26b-a4b-uncensored`) received an SSE stream whose second chunk carried `choices.0.delta.content` in plaintext. teep refused the response (`e2ee_usable` failed: "expected encrypted string but not recognised"). The request content left teep as ciphertext. The gateway did not encrypt the response: this is consistent with NanoGPT not forwarding the E2EE v2 headers, or not forwarding the request to the gateway; a changed model would have made the gateway refuse the request instead. Until NanoGPT forwards E2EE v2, a NanoGPT ACI/1 model does not serve while E2EE is enabled.
 - The TLS key of `nano-gpt.com` is not bound to any attestation.
 - NanoGPT fetched the observed gateway attestation through `api.redpill.ai`,

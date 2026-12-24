@@ -385,7 +385,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         (prov.UsesTLSBinding && ev.opts.Provider.E2EE) || ev.opts.pendingVeniceProbe(),
+		E2EEConfigured:         (prov.UsesTLSBinding && ev.opts.encryptedProbe()) || ev.opts.pendingVeniceProbe(),
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
@@ -809,6 +809,24 @@ func configureAttestationClient(attester provider.Attester, opts *Options, clien
 
 func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.RawAttestation) *attestation.E2EETestResult {
 	if opts.CapturedE2EE != nil {
+		// A capture cannot authenticate a v2.1 response again. Keep
+		// recorded failures, but never credit a recorded success to the
+		// selected suite or its receipt.
+		if raw != nil && raw.ACICanonicalReport && !raw.ACIV2Permitted {
+			recorded := *opts.CapturedE2EE
+			if recorded.Err == nil {
+				recorded.Attempted = false
+				recorded.Detail = "replay cannot establish an authenticated ACI v2.1 exchange"
+			}
+			if recorded.Receipt != nil && recorded.Receipt.Err == nil {
+				recorded.RecordedTransformationFailure = recorded.RecordedTransformationFailure || !recorded.Receipt.TransformationVerified
+				recorded.Receipt = nil
+			}
+			if recorded.Receipt == nil {
+				recorded.NoReceiptCheck = "replay cannot verify the ACI v2.1 receipt"
+			}
+			return &recorded
+		}
 		return opts.CapturedE2EE
 	}
 	if opts.replay && !opts.prov.UsesTLSBinding {

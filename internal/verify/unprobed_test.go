@@ -113,3 +113,19 @@ func TestMarkUnprobedModelReceipt(t *testing.T) {
 		t.Error("report blocked")
 	}
 }
+
+func TestUnprobedCanonicalModelWithProxyE2EEOff(t *testing.T) {
+	opts := withProvider(t, &Options{ProviderName: "phalacloud", ModelName: "jaredpalmer/kev-4b", Provider: &config.Provider{Name: "phalacloud", E2EE: false}})
+	report := unprobedReport(false)
+	report.Factors = append(report.Factors,
+		attestation.FactorResult{Name: attestation.FactorACIReceiptVerified, Status: attestation.Skip, Enforced: true, Deferred: true},
+		attestation.FactorResult{Name: attestation.FactorACIRequestTransformationVerified, Status: attestation.Skip, Deferred: true})
+	if !markUnprobedModel(opts, report) || report.Blocked() {
+		t.Fatal("non-chat model must skip the encrypted standalone probe")
+	}
+	for _, f := range report.Factors {
+		if f.Status != attestation.Skip || !f.Deferred || f.Detail == "" {
+			t.Errorf("expected deferred diagnostic for %s", f.Name)
+		}
+	}
+}
