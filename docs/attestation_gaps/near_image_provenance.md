@@ -390,6 +390,32 @@ A matching digest alone cannot establish an authorized publisher.
   lookup and passes `sigstore_verification` with the factor enforced (using a
   test-built Rekor response).
 
+### Rekor v1 shard order
+
+The signed entry timestamp (SET) covers a global log index. The Merkle
+proof uses an index within one tree. A signed checkpoint identifies a tree
+and commits to its size and root. It does not state which trees preceded
+it or whether a reported size was final. An untrusted responder can give
+teep an incorrect order or omit a tree. Checking only the local proof
+cannot establish inclusion at the position that the SET names. This gap
+affects image records for both direct and parent index lookups.
+
+The [position check](../../internal/attestation/rekor_shards.go) requires a
+verifier-approved log key ID, ordered tree IDs and the final sizes of
+preceding trees. It checks the exact checkpoint origin and the relation
+between the two positions. It cannot authenticate the map or the checkpoint.
+The [production Rekor client](../../internal/attestation/rekor.go) has no
+trusted map and does not yet use this check. A passing transparency factor
+therefore does not establish the global position.
+
+[PR #190](https://github.com/13rac1/teep/pull/190) proposes signed allowlist
+updates. Its [file format](https://github.com/ai-13rac1/teep/blob/085795a90102b20737cac3988196c313b7e03822/docs/plans/signed_allowlist_updates.md#file-format)
+could distribute a reviewed map. The proposal uses Rekor v2 to authenticate
+the update bundle. The v2 shard URLs and keys from TUF do not identify the
+order of v1 trees. Publishing a signed copy of an unverified log response
+would give its supplier control over the offsets. The publisher must
+establish tree order and finality independently before signing the map.
+
 ### Temporary teep policy
 
 The NEAR defaults and the Venice dstack default allow `sigstore_verification`
