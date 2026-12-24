@@ -1,0 +1,135 @@
+{
+  "revision": "199ca06fcee4007c5d915af9bb64b9e294512148",
+  "command": [
+    "go",
+    "test",
+    "-count=1",
+    "-json",
+    "-race",
+    "-timeout",
+    "300s",
+    "-run",
+    "^TestIntegration_Venice$",
+    "./internal/proxy/"
+  ],
+  "model": "e2ee-glm-5-3-flash",
+  "authority": "api.venice.ai",
+  "exit_code": 0,
+  "tests": {
+    "NonStream": {
+      "start": "2026-12-25T20:49:36.887Z",
+      "score": {
+        "passed": 30,
+        "total": 36,
+        "skipped": 2,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:49:47.280Z"
+    },
+    "Streaming": {
+      "start": "2026-12-25T20:49:47.280Z",
+      "score": {
+        "passed": 30,
+        "total": 36,
+        "skipped": 2,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:49:57.507Z"
+    },
+    "E2EEStreaming": {
+      "start": "2026-12-25T20:49:57.507Z",
+      "score": {
+        "passed": 31,
+        "total": 36,
+        "skipped": 1,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:50:07.827Z"
+    },
+    "E2EENonStream": {
+      "start": "2026-12-25T20:50:07.827Z",
+      "score": {
+        "passed": 31,
+        "total": 36,
+        "skipped": 1,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:50:17.917Z"
+    },
+    "AttestationReport": {
+      "start": "2026-12-25T20:50:17.917Z",
+      "score": {
+        "passed": 31,
+        "total": 36,
+        "skipped": 1,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:50:28.368Z"
+    },
+    "E2EEStreamingWithTools": {
+      "start": "2026-12-25T20:50:28.368Z",
+      "score": {
+        "passed": 31,
+        "total": 36,
+        "skipped": 1,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "skip_reason": "no tool calls",
+      "outcome": "skip",
+      "finish": "2026-12-25T20:50:41.799Z"
+    },
+    "E2EENonStreamWithTools": {
+      "start": "2026-12-25T20:50:41.799Z",
+      "score": {
+        "passed": 31,
+        "total": 36,
+        "skipped": 1,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "skip_reason": "no tool calls",
+      "outcome": "skip",
+      "finish": "2026-12-25T20:50:58.564Z"
+    },
+    "E2EEPlaintextToolCalls": {
+      "start": "2026-12-25T20:50:58.564Z",
+      "score": {
+        "passed": 31,
+        "total": 36,
+        "skipped": 1,
+        "failed": 4,
+        "enforced_failures": 0,
+        "allowed_failures": 4,
+        "inapplicable": 10
+      },
+      "skip_reason": "no tool calls",
+      "outcome": "skip",
+      "finish": "2026-12-25T20:51:11.910Z"
+    }
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "revision": "199ca06fcee4007c5d915af9bb64b9e294512148",
+  "command": [
+    "go",
+    "test",
+    "-count=1",
+    "-json",
+    "-race",
+    "-timeout",
+    "300s",
+    "-run",
+    "^TestIntegration_Venice$",
+    "./internal/proxy/"
+  ],
+  "model": "e2ee-qwen-2-5-7b-p",
+  "authority": "api.venice.ai",
+  "exit_code": 1,
+  "tests": {
+    "NonStream": {
+      "start": "2026-12-25T20:51:13.803Z",
+      "score": {
+        "passed": 23,
+        "total": 55,
+        "skipped": 13,
+        "failed": 19,
+        "enforced_failures": 0,
+        "allowed_failures": 19,
+        "inapplicable": 6
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:51:22.091Z"
+    },
+    "Streaming": {
+      "start": "2026-12-25T20:51:22.091Z",
+      "score": {
+        "passed": 23,
+        "total": 55,
+        "skipped": 13,
+        "failed": 19,
+        "enforced_failures": 0,
+        "allowed_failures": 19,
+        "inapplicable": 6
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:51:29.988Z"
+    },
+    "E2EEStreaming": {
+      "start": "2026-12-25T20:51:29.988Z",
+      "score": {
+        "passed": 24,
+        "total": 55,
+        "skipped": 12,
+        "failed": 19,
+        "enforced_failures": 0,
+        "allowed_failures": 19,
+        "inapplicable": 6
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:51:38.329Z"
+    },
+    "E2EENonStream": {
+      "start": "2026-12-25T20:51:38.329Z",
+      "score": {
+        "passed": 24,
+        "total": 55,
+        "skipped": 12,
+        "failed": 19,
+        "enforced_failures": 0,
+        "allowed_failures": 19,
+        "inapplicable": 6
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:51:46.598Z"
+    },
+    "AttestationReport": {
+      "start": "2026-12-25T20:51:46.598Z",
+      "score": {
+        "passed": 24,
+        "total": 55,
+        "skipped": 12,
+        "failed": 19,
+        "enforced_failures": 0,
+        "allowed_failures": 19,
+        "inapplicable": 6
+      },
+      "outcome": "pass",
+      "finish": "2026-12-25T20:51:55.078Z"
+    },
+    "E2EEStreamingWithTools": {
+      "start": "2026-12-25T20:51:55.078Z",
+      "chat_http_error": 400,
+      "outcome": "fail",
+      "finish": "2026-12-25T20:52:02.837Z"
+    },
+    "E2EENonStreamWithTools": {
+      "start": "2026-12-25T20:52:02.837Z",
+      "chat_http_error": 400,
+      "outcome": "fail",
+      "finish": "2026-12-25T20:52:10.466Z"
+    },
+    "E2EEPlaintextToolCalls": {
+      "start": "2026-12-25T20:52:10.466Z",
+      "chat_http_error": 400,
+      "outcome": "fail",
+      "finish": "2026-12-25T20:52:18.543Z"
+    }
+  }
+}

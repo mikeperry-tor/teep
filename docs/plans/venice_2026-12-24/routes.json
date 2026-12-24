@@ -1,0 +1,523 @@
+{
+  "origin": "https://api.venice.ai",
+  "method": "GET",
+  "catalog": {
+    "utc": "2026-12-24T03:39:14.429286+00:00",
+    "path": "/api/v1/models",
+    "status": 200,
+    "bodySha256": "f2ef45362f307a2d6183440ee0ed577bf9a07cfd95fc92fda0422935c28973ad",
+    "total": 75,
+    "models": [
+      {
+        "id": "e2ee-gemma-4-26b-a4b-uncensored-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-glm-5-3-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-kimi-k3-1-pro-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen-2-5-7b-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen3-vl-30b-a3b-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen3-6-35b-a3b",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-deepseek-v4-1-flash-1017",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-deepseek-v4-1-flash-1017-abliterated",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-glm-5-3-flash",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen3-8-27b",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      }
+    ],
+    "reportTargetsPresent": {
+      "e2ee-qwen3-5-122b-a10b": false,
+      "e2ee-glm-5-2-p": false
+    }
+  },
+  "attestations": [
+    {
+      "utc": "2026-12-24T03:39:26.772258+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-5-122b-a10b",
+      "nonce": "d7c0ae39a680b32bbe08440530ab77b6ea2ef6f76cd26732a680273700e0e838",
+      "status": 200,
+      "bodySha256": "0d1d46086b1f1d1b3c8971c8901ff4eab3dba8f66837b176866ebd30c65e4f78",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "Qwen/Qwen3.6-35B-A3B-FP8",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "packSmallModels": [
+        {
+          "commit": "e7470ad52dec670c89df19ee4f1ec1b80682d6ab",
+          "file": "prod/pack-small-models.yaml",
+          "file_sha256": "1d5a703f1ef3f160f5aea2decbf79f9c671553f104ff00a669fb526bbe2e397a"
+        }
+      ]
+    },
+    {
+      "utc": "2026-12-24T03:39:27.799929+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-glm-5-2-p",
+      "nonce": "fb855d32c15e4cef368875d15e2f1f60286cb0fb76f28e51a6aae9a05a394447",
+      "status": 404
+    },
+    {
+      "utc": "2026-12-24T03:39:28.001913+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-glm-5-3-flash",
+      "nonce": "eabbcd3878ee4ce33161035c3fd744a260b60b174168f70c1ee4ea271bae868e",
+      "status": 200,
+      "bodySha256": "0061bf6ac0b4184e7a25bbef528928e5e75f4c1ca413566c8904e09c4b34fd57",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "z-ai/glm-5.3-flash",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 56,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": []
+    },
+    {
+      "utc": "2026-12-24T03:39:29.162817+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen-2-5-7b-p",
+      "nonce": "43cdce3cafc298baac5e8ba6f2bbb11134248df479e9f6783f521c7e05c0babe",
+      "status": 200,
+      "bodySha256": "8904c3b1a7c0820bc5ea4d5294b2ae73d42044ab6a0e449ba0f2d2245fc0fb5c",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "qwen/qwen-2.5-7b-instruct",
+      "fields": [
+        "intel_quote",
+        "api_version",
+        "attestation",
+        "nvidia_payload"
+      ],
+      "apiVersion": "aci/1",
+      "suites": [
+        "secp256k1-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256-v2.1"
+      ],
+      "gatewayComposeSha256": "13af36ec0cfa0862bed46d765e7a0a9e2a77e18e91f084922677b250cb146641"
+    },
+    {
+      "utc": "2026-12-24T03:39:30.489402+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-6-35b-a3b",
+      "nonce": "7f24f8a527a8ed4511bf7fb03d89991834a6837506494951153727b11d7882c3",
+      "status": 200,
+      "bodySha256": "729400f7287ce5b6e638757e757448c2e35672238e4c296019cef21938e90f0f",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "Qwen/Qwen3.6-35B-A3B-FP8",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": [
+        {
+          "commit": "e7470ad52dec670c89df19ee4f1ec1b80682d6ab",
+          "file": "prod/pack-small-models.yaml",
+          "file_sha256": "1d5a703f1ef3f160f5aea2decbf79f9c671553f104ff00a669fb526bbe2e397a"
+        }
+      ]
+    },
+    {
+      "utc": "2026-12-24T03:39:31.593490+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-8-27b",
+      "nonce": "2047f48caeceac05dff7b651aea71b3086ac5cc9b1c80650fad2243396a93d20",
+      "status": 200,
+      "bodySha256": "8d6f595017139e6ee6a68cdad3d7da7a55644aad755072cb724246d01d98b356",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "Qwen/Qwen3.8-27B",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": [
+        {
+          "commit": "e7470ad52dec670c89df19ee4f1ec1b80682d6ab",
+          "file": "prod/pack-small-models.yaml",
+          "file_sha256": "1d5a703f1ef3f160f5aea2decbf79f9c671553f104ff00a669fb526bbe2e397a"
+        }
+      ]
+    },
+    {
+      "utc": "2026-12-24T03:39:33.874831+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-deepseek-v4-1-flash-1017",
+      "nonce": "69c7200de4ae8d39b5631276440853ee927610de4d9053ff54b66cebd29ec42d",
+      "status": 200,
+      "bodySha256": "9402985c84046e647e2ca9cd895859b49984a5465573a06fe4aa45194fca0b4d",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": []
+    },
+    {
+      "utc": "2026-12-24T03:39:35.045956+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-glm-5-3-p",
+      "nonce": "eff16f94f2b960ac35f2898903a9f89c19432c7cbd4bdaa1a23da630bd49ddd2",
+      "status": 200,
+      "bodySha256": "8c4e3d2378cf4c7315ce8ae75bc76fe632a01ab65f573f1255da77272ed67559",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "z-ai/glm-5.3",
+      "fields": [
+        "intel_quote",
+        "api_version",
+        "attestation",
+        "nvidia_payload"
+      ],
+      "apiVersion": "aci/1",
+      "suites": [
+        "secp256k1-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256-v2.1"
+      ],
+      "gatewayComposeSha256": "13af36ec0cfa0862bed46d765e7a0a9e2a77e18e91f084922677b250cb146641"
+    },
+    {
+      "utc": "2026-12-24T03:39:36.454247+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-6-35b-a3b",
+      "signing_algo": "ecdsa",
+      "versionHeader": "v1",
+      "nonce": "0d8f590eec4abe2c652c26fffe8590cdda478e5545b622d2a598e38dc38b4ff0",
+      "status": 200,
+      "bodySha256": "b66e6bc4adda3316d37a34b7891f8e927ebedecae246cc7f31acd92637194b5c",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "Qwen/Qwen3.6-35B-A3B-FP8",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": [
+        {
+          "commit": "e7470ad52dec670c89df19ee4f1ec1b80682d6ab",
+          "file": "prod/pack-small-models.yaml",
+          "file_sha256": "1d5a703f1ef3f160f5aea2decbf79f9c671553f104ff00a669fb526bbe2e397a"
+        }
+      ]
+    },
+    {
+      "utc": "2026-12-24T03:39:37.456124+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-6-35b-a3b",
+      "signing_algo": "ed25519",
+      "versionHeader": "near-v4",
+      "nonce": "a875b3cece180ce40b895577456cfd778ec19bc6f2595e1ad8c91a2a63a12c46",
+      "status": 200,
+      "bodySha256": "f64f83cb4f9a9efb9f650936c158266f502fcea0daacc3620cd34157051555b2",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ed25519",
+      "upstreamModel": "Qwen/Qwen3.6-35B-A3B-FP8",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload",
+        "gateway_attestation",
+        "model_attestations"
+      ],
+      "batchSize": 2,
+      "sourceCount": 2,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": [
+        {
+          "commit": "e7470ad52dec670c89df19ee4f1ec1b80682d6ab",
+          "file": "prod/pack-small-models.yaml",
+          "file_sha256": "1d5a703f1ef3f160f5aea2decbf79f9c671553f104ff00a669fb526bbe2e397a"
+        }
+      ]
+    },
+    {
+      "utc": "2026-12-24T03:40:41.800268+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-gemma-4-26b-a4b-uncensored-p",
+      "nonce": "ff17b364c959a5cb062f7c72324d7940b2738ddcaba112236c6c247350dcde5a",
+      "status": 200,
+      "bodySha256": "b37c374f9c322d527345bdecf8f1c6bcd0e6b9111681334262f78d1a4adfa060",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "phala/gemma-4-26b-a4b-uncensored",
+      "fields": [
+        "intel_quote",
+        "api_version",
+        "attestation",
+        "nvidia_payload"
+      ],
+      "apiVersion": "aci/1",
+      "suites": [
+        "secp256k1-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256-v2.1"
+      ],
+      "gatewayComposeSha256": "13af36ec0cfa0862bed46d765e7a0a9e2a77e18e91f084922677b250cb146641"
+    },
+    {
+      "utc": "2026-12-24T03:40:43.082447+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-kimi-k3-1-pro-p",
+      "nonce": "e30867291772d75a8fb0c146c9dbf49c96a3e997820bef3b7e8f2d6a34bfc755",
+      "status": 200,
+      "bodySha256": "0ea1bf634c41251db233d6388032d52c39775ff92e9d0c895d069c5579f2ea21",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "moonshotai/kimi-k3.1-pro",
+      "fields": [
+        "intel_quote",
+        "api_version",
+        "attestation",
+        "nvidia_payload"
+      ],
+      "apiVersion": "aci/1",
+      "suites": [
+        "secp256k1-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256-v2.1"
+      ],
+      "gatewayComposeSha256": "13af36ec0cfa0862bed46d765e7a0a9e2a77e18e91f084922677b250cb146641"
+    },
+    {
+      "utc": "2026-12-24T03:40:44.825463+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-vl-30b-a3b-p",
+      "nonce": "416d91b44062335e3df168b3e0f256cf111f0f76ebdb84e6852174435c8f45a5",
+      "status": 200,
+      "bodySha256": "f4c2a0da9e22e25b7c22b12c1161a24a23567c5a7fbfec968b3023a15ba33fd2",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "qwen/qwen3-vl-30b-a3b-instruct",
+      "fields": [
+        "intel_quote",
+        "api_version",
+        "attestation",
+        "nvidia_payload"
+      ],
+      "apiVersion": "aci/1",
+      "suites": [
+        "secp256k1-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256",
+        "x25519-aes-256-gcm-hkdf-sha256-v2.1"
+      ],
+      "gatewayComposeSha256": "13af36ec0cfa0862bed46d765e7a0a9e2a77e18e91f084922677b250cb146641"
+    },
+    {
+      "utc": "2026-12-24T03:40:46.941193+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-deepseek-v4-1-flash-1017-abliterated",
+      "nonce": "32a2d7352e7f9a3445cb7b86ad814c2decb7484253d421ba897b0b1ac097103e",
+      "status": 200,
+      "bodySha256": "68b41a8bc61460a740f59ce96b2ad5050fba4b9095a2f934602bb622765cdf4f",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "sameSourceSetAsInitial": true,
+      "packSmallModels": []
+    },
+    {
+      "utc": "2026-12-24T03:40:47.868262+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-qwen3-5-122b-a10b",
+      "signing_algo": "ecdsa",
+      "versionHeader": "v1",
+      "nonce": "bfcb400f7495c8ef6131a9b572d06810fd982f4446c88bcb3d40cfa0d394b386",
+      "status": 200,
+      "bodySha256": "fac95d71efa4bf420848c8fced31d2827d8077a0144e9ee6ec844f7ac59265e1",
+      "echoMatches": {
+        "model": true,
+        "nonce": true
+      },
+      "signingAlgo": "ecdsa",
+      "upstreamModel": "Qwen/Qwen3.6-35B-A3B-FP8",
+      "fields": [
+        "intel_quote",
+        "info",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "nvidia_payload"
+      ],
+      "sourceCount": 2,
+      "packSmallModels": [
+        {
+          "commit": "e7470ad52dec670c89df19ee4f1ec1b80682d6ab",
+          "file": "prod/pack-small-models.yaml",
+          "file_sha256": "1d5a703f1ef3f160f5aea2decbf79f9c671553f104ff00a669fb526bbe2e397a"
+        }
+      ]
+    },
+    {
+      "utc": "2026-12-24T03:40:48.917385+00:00",
+      "path": "/api/v1/tee/attestation",
+      "model": "e2ee-glm-5-2-p",
+      "signing_algo": "ecdsa",
+      "versionHeader": "v1",
+      "nonce": "3a07a05fae5cf0a35e3f319df8ed5c9783e1589f16539f0be62322af68b9458f",
+      "status": 404
+    }
+  ]
+}

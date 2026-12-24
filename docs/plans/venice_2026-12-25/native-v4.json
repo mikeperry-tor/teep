@@ -1,0 +1,20 @@
+{
+  "utc": "2026-12-25T23:13:16.103884+00:00",
+  "model": "Qwen/Qwen3-VL-30B-A3B-Instruct",
+  "authority": "cloud-api.near.ai",
+  "verify_exit": 0,
+  "sealed_v4_stream": true,
+  "allowed_failures": [
+    "tee_hardware_config",
+    "cpu_gpu_chain",
+    "measured_model_weights",
+    "cpu_id_registry",
+    "compose_manager_actions",
+    "gateway_tee_boot_config",
+    "gateway_cpu_id_registry"
+  ],
+  "proxy_passed": [
+    "TestIntegration_NearCloudV4/stream=false",
+    "TestIntegration_NearCloudV4/stream=true"
+  ]
+}

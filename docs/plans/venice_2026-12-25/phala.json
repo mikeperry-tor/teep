@@ -1,0 +1,35 @@
+{
+  "utc": "2026-12-25T22:40:10.920346+00:00",
+  "model": "qwen/qwen-2.5-7b-instruct",
+  "authority": "tee.redpill.ai",
+  "verify_exit": 0,
+  "checks": {
+    "e2ee_usable": true,
+    "aci_key_custody": true,
+    "aci_backend_named": false,
+    "aci_session_verified": true,
+    "aci_session_host_attested": true,
+    "aci_receipt_verified": true,
+    "aci_request_transformation_verified": false,
+    "aci_x25519_derivation": false,
+    "aci_keyset_binding": true
+  },
+  "chat": [
+    {
+      "utc": "2026-12-25T22:40:19.343658+00:00",
+      "stream": false,
+      "status": 200,
+      "text": true,
+      "stop": true,
+      "done": false
+    },
+    {
+      "utc": "2026-12-25T22:40:26.798655+00:00",
+      "stream": true,
+      "status": 200,
+      "text": true,
+      "stop": true,
+      "done": true
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "received": "2026-12-24T15:57:56.578029+00:00",
+  "endpoint": "https://api.venice.ai/api/v1/models",
+  "models": {
+    "e2ee-qwen-2-5-7b-p": {
+      "supportsFunctionCalling": false,
+      "supportsE2EE": true,
+      "supportsTeeAttestation": true
+    },
+    "e2ee-glm-5-3-flash": {
+      "supportsFunctionCalling": true,
+      "supportsE2EE": true,
+      "supportsTeeAttestation": true
+    }
+  }
+}

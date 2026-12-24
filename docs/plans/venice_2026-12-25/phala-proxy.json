@@ -1,0 +1,11 @@
+{
+  "ended": "2026-12-25T22:47:17.731931+00:00",
+  "chat_model": "qwen/qwen-2.5-7b-instruct",
+  "passed": [
+    "TestIntegration_PhalaCloud_Embeddings",
+    "TestIntegration_PhalaCloud/NonStream",
+    "TestIntegration_PhalaCloud/Streaming"
+  ],
+  "allowed_transformation_failures": 2,
+  "exit": 0
+}

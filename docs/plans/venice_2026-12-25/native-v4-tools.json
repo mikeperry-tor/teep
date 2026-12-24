@@ -1,0 +1,63 @@
+{
+  "model": "nearcloud:Qwen/Qwen3-VL-30B-A3B-Instruct",
+  "protocol": "v4",
+  "max_tokens": 128,
+  "checks": [
+    {
+      "utc": "2026-12-25T23:11:38.575691Z",
+      "stream": false,
+      "choice": "named",
+      "http": 400
+    },
+    {
+      "utc": "2026-12-25T23:11:59.460627Z",
+      "stream": true,
+      "choice": "named",
+      "http": 400
+    },
+    {
+      "utc": "2026-12-25T23:12:06.952741Z",
+      "stream": false,
+      "choice": "auto",
+      "http": 400
+    },
+    {
+      "utc": "2026-12-25T23:12:07.028261Z",
+      "stream": true,
+      "choice": "auto",
+      "http": 400
+    },
+    {
+      "utc": "2026-12-25T23:14:58.076520Z",
+      "stream": false,
+      "choice": "required",
+      "http": 400
+    },
+    {
+      "utc": "2026-12-25T23:15:11.497052Z",
+      "stream": true,
+      "choice": "required",
+      "http": 400
+    },
+    {
+      "utc": "2026-12-25T23:15:11.593566Z",
+      "stream": false,
+      "choice": "none",
+      "http": 200,
+      "text": true,
+      "stop": true,
+      "tool_finish": false,
+      "complete": true
+    },
+    {
+      "utc": "2026-12-25T23:15:12.071400Z",
+      "stream": true,
+      "choice": "none",
+      "http": 200,
+      "text": true,
+      "stop": true,
+      "tool_finish": false,
+      "complete": true
+    }
+  ]
+}

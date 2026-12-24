@@ -1,0 +1,180 @@
+[
+  {
+    "id": "e2ee-gemma-4-26b-a4b-uncensored-p",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.095,
+        "diem": 0.095
+      },
+      "output": {
+        "usd": 0.44,
+        "diem": 0.44
+      }
+    }
+  },
+  {
+    "id": "e2ee-glm-5-3-p",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 1.75,
+        "diem": 1.75
+      },
+      "cache_input": {
+        "usd": 0.325,
+        "diem": 0.325
+      },
+      "output": {
+        "usd": 5.5,
+        "diem": 5.5
+      }
+    }
+  },
+  {
+    "id": "e2ee-kimi-k3-1-pro-p",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 2.5,
+        "diem": 2.5
+      },
+      "cache_input": {
+        "usd": 0.25,
+        "diem": 0.25
+      },
+      "output": {
+        "usd": 12.5,
+        "diem": 12.5
+      }
+    }
+  },
+  {
+    "id": "e2ee-qwen-2-5-7b-p",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.05,
+        "diem": 0.05
+      },
+      "output": {
+        "usd": 0.13,
+        "diem": 0.13
+      }
+    }
+  },
+  {
+    "id": "e2ee-qwen3-vl-30b-a3b-p",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.25,
+        "diem": 0.25
+      },
+      "output": {
+        "usd": 0.9,
+        "diem": 0.9
+      }
+    }
+  },
+  {
+    "id": "e2ee-qwen3-6-35b-a3b",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.182,
+        "diem": 0.182
+      },
+      "cache_input": {
+        "usd": 0.06,
+        "diem": 0.06
+      },
+      "output": {
+        "usd": 1.18,
+        "diem": 1.18
+      }
+    }
+  },
+  {
+    "id": "e2ee-deepseek-v4-1-flash-1017",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.3,
+        "diem": 0.3
+      },
+      "cache_input": {
+        "usd": 0.006,
+        "diem": 0.006
+      },
+      "output": {
+        "usd": 1.2,
+        "diem": 1.2
+      }
+    }
+  },
+  {
+    "id": "e2ee-deepseek-v4-1-flash-1017-abliterated",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.1875,
+        "diem": 0.1875
+      },
+      "cache_input": {
+        "usd": 0.00375,
+        "diem": 0.00375
+      },
+      "output": {
+        "usd": 0.75,
+        "diem": 0.75
+      }
+    }
+  },
+  {
+    "id": "e2ee-glm-5-3-flash",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.16,
+        "diem": 0.16
+      },
+      "cache_input": {
+        "usd": 0.038,
+        "diem": 0.038
+      },
+      "output": {
+        "usd": 0.54,
+        "diem": 0.54
+      }
+    }
+  },
+  {
+    "id": "e2ee-qwen3-8-27b",
+    "supportsTeeAttestation": true,
+    "supportsE2EE": true,
+    "pricing": {
+      "input": {
+        "usd": 0.47,
+        "diem": 0.47
+      },
+      "cache_input": {
+        "usd": 0.047,
+        "diem": 0.047
+      },
+      "output": {
+        "usd": 3.53,
+        "diem": 3.53
+      }
+    }
+  }
+]

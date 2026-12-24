@@ -1,0 +1,228 @@
+{
+  "origin": "https://api.venice.ai",
+  "method": "GET",
+  "catalog": {
+    "utc": "2026-12-24T03:17:51.039768+00:00",
+    "path": "/api/v1/models",
+    "status": 200,
+    "total": 75,
+    "models": [
+      {
+        "id": "e2ee-gemma-4-26b-a4b-uncensored-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-glm-5-3-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-kimi-k3-1-pro-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen-2-5-7b-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen3-vl-30b-a3b-p",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen3-6-35b-a3b",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-deepseek-v4-1-flash-1017",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-deepseek-v4-1-flash-1017-abliterated",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-glm-5-3-flash",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      },
+      {
+        "id": "e2ee-qwen3-8-27b",
+        "supportsTeeAttestation": true,
+        "supportsE2EE": true,
+        "e2eeProtocols": [
+          "near-v4",
+          "v1"
+        ]
+      }
+    ]
+  },
+  "attestation": [
+    {
+      "utc": "2026-12-24T03:18:17.645776+00:00",
+      "path": "/api/v1/tee/attestation",
+      "query": {
+        "model": "e2ee-glm-5-3-flash",
+        "nonce": "5a6e13ad2eb69322a6d5fc3b06aefd8011a1ea1064780b28ae4a0f0f47aed1d3",
+        "signing_algo": "ecdsa"
+      },
+      "versionHeader": "v1",
+      "status": 200,
+      "bodySha256": "59c4b460e97f32c34934466d2a3727a8465449687a9fb2ffe1b9afd37066f432",
+      "topLevelFields": [
+        "intel_quote",
+        "signing_algo",
+        "signing_public_key",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "upstream_model"
+      ],
+      "topLevel": {
+        "intel_quote": true,
+        "signing_public_key": true,
+        "ohttp_attestation": true,
+        "ohttp_key_config": true,
+        "compose_manager_attestation": true,
+        "signing_algo": "ecdsa"
+      }
+    },
+    {
+      "utc": "2026-12-24T03:18:26.270682+00:00",
+      "path": "/api/v1/tee/attestation/near/4",
+      "query": {
+        "model": "e2ee-glm-5-3-flash",
+        "nonce": "51e05bbbcf8af1d3f57c5ef273514ec6c8188d73756e76a3b430674f6e4199b7",
+        "signing_algo": "ed25519"
+      },
+      "versionHeader": "near-v4",
+      "status": 200,
+      "bodySha256": "586ccea9fbcc3b63ada30d0531525f153225fbdbc58d7ae1be46854964a983ef",
+      "topLevelFields": [
+        "intel_quote",
+        "gateway_attestation",
+        "model_attestations",
+        "signing_algo",
+        "signing_public_key",
+        "compose_manager_attestation",
+        "ohttp_attestation",
+        "ohttp_key_config",
+        "upstream_model"
+      ],
+      "gateway": {
+        "intel_quote": true,
+        "signing_public_key": false,
+        "ohttp_attestation": false,
+        "ohttp_key_config": false,
+        "compose_manager_attestation": false,
+        "signing_algo": "ed25519"
+      },
+      "models": [
+        {
+          "intel_quote": true,
+          "signing_public_key": true,
+          "ohttp_attestation": true,
+          "ohttp_key_config": true,
+          "compose_manager_attestation": true,
+          "signing_algo": "ed25519"
+        },
+        {
+          "intel_quote": true,
+          "signing_public_key": true,
+          "ohttp_attestation": true,
+          "ohttp_key_config": true,
+          "compose_manager_attestation": true,
+          "signing_algo": "ed25519"
+        },
+        {
+          "intel_quote": true,
+          "signing_public_key": true,
+          "ohttp_attestation": true,
+          "ohttp_key_config": true,
+          "compose_manager_attestation": true,
+          "signing_algo": "ed25519"
+        },
+        {
+          "intel_quote": true,
+          "signing_public_key": true,
+          "ohttp_attestation": true,
+          "ohttp_key_config": true,
+          "compose_manager_attestation": true,
+          "signing_algo": "ed25519"
+        }
+      ],
+      "topLevel": {
+        "intel_quote": true,
+        "signing_public_key": true,
+        "ohttp_attestation": true,
+        "ohttp_key_config": true,
+        "compose_manager_attestation": true,
+        "signing_algo": "ed25519"
+      }
+    },
+    {
+      "utc": "2026-12-24T03:19:32.697273+00:00",
+      "path": "/api/v1/tee/attestation",
+      "query": {
+        "model": "e2ee-qwen-2-5-7b-p",
+        "nonce": "c856eed2694e16a6fde3b6d8f33c8d63de45bfd092fbac24a9d370b26da151e5",
+        "signing_algo": "ecdsa"
+      },
+      "versionHeader": "v1",
+      "status": 200,
+      "bodySha256": "78ca606ee81943c91356460ebaddabd3080f5ca9fb4944bc2b3f47b5846ecd3f",
+      "topLevelFields": [
+        "intel_quote",
+        "signing_algo",
+        "signing_public_key",
+        "upstream_model",
+        "api_version"
+      ],
+      "topLevel": {
+        "intel_quote": true,
+        "signing_public_key": true,
+        "ohttp_attestation": false,
+        "ohttp_key_config": false,
+        "compose_manager_attestation": false,
+        "signing_algo": "ecdsa"
+      }
+    }
+  ]
+}
