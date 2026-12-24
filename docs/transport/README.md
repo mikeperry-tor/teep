@@ -319,14 +319,17 @@ not identify which backend a previous sticky request selected.
 
 ### Response completion
 
-Non-streaming HTTP 200 responses accept at most 10 MiB. NEAR chat reassembly
+Non-streaming HTTP 200 responses accept at most 10 MiB. Encrypted chat reassembly
 also bounds the encrypted SSE input to 32 MiB, including comments and framing.
 This bounds accumulated content and tool arguments before final JSON encoding.
 The relay reads one extra byte to distinguish an exact-limit response from truncation at the limit,
 and fails
 before reporting success if the response exceeds the bound or a required
 frame cannot be authenticated. Oversize alone does not invalidate shared
-authorization. Fully decrypted EHBP responses retain the upstream media type,
+authorization. Teep does not decrypt a line that crosses the input limit.
+If the scanner reads ahead past the limit, an authentication failure in
+an earlier complete event still invalidates the generation used.
+Fully decrypted EHBP responses retain the upstream media type,
 including audio responses.
 
 ### When full attestation repeats

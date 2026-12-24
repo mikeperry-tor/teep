@@ -75,7 +75,10 @@ missing `results[].document.text`, or a chat content part that is not an
 object—fail the request as response schema errors without invalidating
 shared authorization or recording a cooldown, so a per-client request
 parameter such as `return_documents: false` cannot block other clients.
-Re-attestation cannot repair an ordinary response schema error. NEAR
+Re-attestation cannot repair an ordinary response schema error.
+If an authenticated stream reader reports a decryption failure, teep
+discards any pending partial SSE line. The authentication failure takes
+priority over a framing error, including after the end marker. NEAR
 non-streaming SSE reassembly decrypts each delta once and uses that same
 result for content and tool-call metadata.
 

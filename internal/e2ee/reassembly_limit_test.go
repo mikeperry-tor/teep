@@ -87,3 +87,25 @@ func TestReassemblyInputLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestReassemblyFailureAtInputLimit(t *testing.T) {
+	const limit = 1024
+	const bad = "data: " + `{"id":"chat","choices":[],"e2ee_mac":"invalid"}`
+	for _, tc := range []struct {
+		name, prefix, suffix string
+		crypto               bool
+	}{
+		{"bad MAC before overflow", bad + "\n", "", true},
+		{"comment overflow", ":", "", false},
+		{"partial event", ":", "\n" + bad, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.prefix + strings.Repeat(" ", limit+1-len(tc.prefix)-len(tc.suffix)) + tc.suffix
+			s := vectorSessionV21(t, true)
+			result, stats, err := reassembleBounded(strings.NewReader(in), s, EndpointChat, limit)
+			if err == nil || !strings.Contains(err.Error(), "reassembly input exceeds") || errors.Is(err, ErrDecryptionFailed) != tc.crypto || result != nil || stats.Chunks != 0 || s.responseID != nil {
+				t.Fatalf("wrong failure at input limit: %v", err)
+			}
+		})
+	}
+}

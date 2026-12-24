@@ -121,10 +121,28 @@ func FinishSSE(scanner *bufio.Scanner) error {
 // The caller must call the returned cleanup function (defer it) to return
 // the buffer to the pool.
 func NewSSEScanner(body io.Reader) (scanner *bufio.Scanner, cleanup func()) {
+	return newSSEScanner(body, -1)
+}
+
+// In bounded reassembly the last byte is an overflow check. A line
+// containing it can be truncated and must never reach the decryptor.
+func newSSEScanner(body io.Reader, remaining int64) (scanner *bufio.Scanner, cleanup func()) {
 	scanner = bufio.NewScanner(body)
 	first := true
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		// Scan can yield an unterminated token after the authenticated
+		// reader has failed. Do not let that token reach a client or hide
+		// the failure from the owner of the authorization.
+		if atEOF && errors.Is(scanner.Err(), ErrDecryptionFailed) {
+			return 0, nil, scanner.Err()
+		}
 		advance, line := splitSSELine(data, atEOF)
+		if remaining >= 0 {
+			if int64(advance) > remaining {
+				return 0, nil, errors.New("SSE line exceeds reassembly budget")
+			}
+			remaining -= int64(advance)
+		}
 		if first && line != nil {
 			line = bytes.TrimPrefix(line, []byte("\uFEFF"))
 			first = false

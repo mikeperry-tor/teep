@@ -1172,10 +1172,20 @@ const (
 // The endpoint parameter identifies the proxy route kind (currently only EndpointChat is supported).
 // Actual provider paths: /v1/chat/completions (NearCloud) or /api/v1/chat/completions (Venice).
 func ReassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointType) ([]byte, StreamStats, error) {
-	limited := &io.LimitedReader{R: body, N: maxReassemblyInputBytes + 1}
+	return reassembleBounded(body, session, endpoint, maxReassemblyInputBytes)
+}
+
+func reassembleBounded(body io.Reader, session Decryptor, endpoint EndpointType, limit int64) ([]byte, StreamStats, error) {
+	limited := &io.LimitedReader{R: body, N: limit + 1}
 	result, stats, err := reassembleNonStream(limited, session, endpoint)
 	if limited.N == 0 {
-		return nil, stats, errors.New("reassembly input exceeds 32 MiB")
+		sizeErr := fmt.Errorf("reassembly input exceeds %d bytes", limit)
+		// Scanner read-ahead can reach the limit while processing an
+		// earlier complete event. Preserve its authentication failure.
+		if errors.Is(err, ErrDecryptionFailed) {
+			return nil, stats, errors.Join(sizeErr, err)
+		}
+		return nil, stats, sizeErr
 	}
 	if err != nil {
 		return nil, stats, err
@@ -1186,8 +1196,8 @@ func ReassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointTyp
 	return result, stats, nil
 }
 
-func reassembleNonStream(body io.Reader, session Decryptor, endpoint EndpointType) ([]byte, StreamStats, error) {
-	scanner, cleanup := NewSSEScanner(body)
+func reassembleNonStream(body *io.LimitedReader, session Decryptor, endpoint EndpointType) ([]byte, StreamStats, error) {
+	scanner, cleanup := newSSEScanner(body, body.N-1)
 	defer cleanup()
 
 	fields := make(map[string]*strings.Builder)
