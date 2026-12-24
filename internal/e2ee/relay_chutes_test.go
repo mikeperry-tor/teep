@@ -467,6 +467,10 @@ func TestRelayNonStreamChutes_ReadError_ReturnsRelayFailed(t *testing.T) {
 	if !errors.Is(err, ErrRelayFailed) {
 		t.Errorf("error should wrap ErrRelayFailed, got: %v", err)
 	}
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}
@@ -570,6 +574,10 @@ func TestRelayNonStreamChutes_RejectsOversizeBlob(t *testing.T) {
 	if !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("err = %q, want oversize message", err)
 	}
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}

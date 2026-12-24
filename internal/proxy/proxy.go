@@ -2083,17 +2083,26 @@ func (s *Server) relayWithRetry(
 		meta := ur.Meta
 		lastChuteID = cmp.Or(chuteIDOf(meta), lastChuteID)
 
-		// cleanupAttempt drains and closes the response body and zeros crypto.
-		cleanupAttempt := func() {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
-			resp.Body.Close()
+		// A terminal failure must end its publication before a body
+		// read or Close can block. Never drain unauthenticated content.
+		cleanupAttempt := func(drain bool) {
+			if drain {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
+			}
 			ur.Cancel()
+			resp.Body.Close()
 			e2ee.ZeroSessions(session, meta, nil)
+		}
+		finish := func(err error) {
+			finishRelay(riWriter, err, func() {
+				result.status = s.classifyRelayOutcome(ctx, err, ar, prov, upstreamModel, ms, chutesE2EE, lastChuteID)
+			})
+			cleanupAttempt(!errors.Is(err, e2ee.ErrDecryptionFailed))
 		}
 
 		if err := refuseUncheckedRelaySuccess(ctx, ar, prov.Name, upstreamModel, resp.StatusCode); err != nil {
-			cleanupAttempt()
 			relayErr = err
+			finish(err)
 			break
 		}
 
@@ -2107,7 +2116,7 @@ func (s *Server) relayWithRetry(
 				w.WriteHeader(resp.StatusCode)
 				_, _ = io.Copy(w, io.LimitReader(resp.Body, 10<<20))
 			}
-			cleanupAttempt()
+			cleanupAttempt(true)
 			return result
 		}
 
@@ -2116,7 +2125,7 @@ func (s *Server) relayWithRetry(
 		// ciphertext as plaintext would leak data.
 		if meta != nil && meta.Session == nil {
 			recordFailure()
-			cleanupAttempt()
+			cleanupAttempt(false)
 			if relayAttempt < maxRelayAttempts-1 && !ri.headerSent && !errors.Is(err, tlsct.ErrConnectionCapacity) {
 				slog.WarnContext(ctx, "chutes: e2ee session missing, trying new instance",
 					"provider", prov.Name, "model", upstreamModel, "relay_attempt", relayAttempt+1)
@@ -2146,20 +2155,12 @@ func (s *Server) relayWithRetry(
 		result.upstreamDur += time.Since(upstreamRelayStart)
 		recordTokPerSec(ms, ss)
 
-		// Always drain body and clean up crypto material from this attempt.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 10<<20))
-		resp.Body.Close()
-		ur.Cancel()
-		e2ee.ZeroSessions(session, meta, nil)
-
-		if relayErr == nil {
-			result.e2eeUnconfirmed = !ur.confirmedE2EE(endpoint, stream, ss)
-			break
-		}
-
-		// Relay returned a decryption error.
 		if !errors.Is(relayErr, e2ee.ErrDecryptionFailed) {
-			break // Non-decryption error; don't retry.
+			if relayErr == nil {
+				result.e2eeUnconfirmed = !ur.confirmedE2EE(endpoint, stream, ss)
+			}
+			finish(relayErr)
+			break
 		}
 
 		if ar.E2EEActive {
@@ -2179,14 +2180,15 @@ func (s *Server) relayWithRetry(
 
 		// Can only retry if we haven't written response headers to the client.
 		if relayAttempt < maxRelayAttempts-1 && !ri.headerSent {
+			cleanupAttempt(false)
 			slog.WarnContext(ctx, "chutes: relay decryption failed before headers, retrying with new instance",
 				"provider", prov.Name, "model", upstreamModel, "relay_attempt", relayAttempt+1)
 			continue
 		}
+		finish(relayErr)
 		break
 	}
 
-	result.status = s.classifyRelayOutcome(ctx, relayErr, ar, prov, upstreamModel, ms, chutesE2EE, lastChuteID)
 	// Chutes relay functions do not write HTTP error responses for pre-header
 	// decryption failures (allowing the retry loop to attempt new instances).
 	// Write the error response here after all retries are exhausted.
@@ -2253,9 +2255,7 @@ func (s *Server) classifyRelayOutcome(
 		}
 		return status
 	}
-	// Non-decryption relay errors (e.g. streaming unsupported, empty
-	// upstream, read failures): the error response has already been written
-	// to the client. Set status so the caller does not promote e2ee_usable.
+	// Refuse confirmation on ordinary relay failures too.
 	s.stats.errors.Add(1)
 	ms.errors.Add(1)
 	// This error log is the WARN+ block record for non-decryption relay failures.
@@ -2666,6 +2666,18 @@ func (s *Server) logUpstreamStatus(ctx context.Context, providerName, model, pat
 
 func (s *Server) logUpstreamRoundtripFailure(ctx context.Context, providerName, model, path string, statusCode int, err error) {
 	s.logInferenceBlock(ctx, "upstream_roundtrip_failed", path, providerName, model, statusCode, err)
+}
+
+// finishRelay orders terminal failure handling for both authorization
+// stores. The caller decides whether a retry is still possible first.
+// Retire only the generation or publication used by this attempt before
+// downstream error delivery can block.
+func finishRelay(w http.ResponseWriter, err error, classify func()) {
+	if err == nil {
+		return
+	}
+	classify()
+	e2ee.WriteRelayError(w, err)
 }
 
 // relayResponse dispatches the upstream response to the correct relay function

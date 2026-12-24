@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -306,6 +307,127 @@ func TestReportVerificationAllowedBindingFailureCachesNoKey(t *testing.T) {
 		s.signingKeyCache.Put(key.provider, key.model, unboundKey)
 		if current, ok := s.currentSigningKey(key); ok {
 			t.Fatalf("report with a failed binding has key %q", current.signingKey)
+		}
+	})
+}
+
+// Hold Close until a concurrent reader has checked the publication.
+// A rejected response must not wait for cleanup to end the publication.
+type holdPublicationClose struct {
+	base             http.RoundTripper
+	started, release chan struct{}
+}
+
+func (h holdPublicationClose) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := h.base.RoundTrip(req)
+	if resp != nil {
+		resp.Body = &heldPublicationBody{ReadCloser: resp.Body, hold: h}
+	}
+	return resp, err
+}
+
+type heldPublicationBody struct {
+	io.ReadCloser
+	hold holdPublicationClose
+}
+
+func (b *heldPublicationBody) Close() error {
+	close(b.hold.started)
+	<-b.hold.release
+	return b.ReadCloser.Close()
+}
+
+func TestPublicationRemovedBeforeCleanup(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		for _, status := range []int{http.StatusOK, http.StatusAccepted} {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				s, prov := newPublicationTestServer(t, authority, keyAttester{newVeniceSigningKey(t)}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, "data: "+`{"choices":[{},{}]}`+"\n\n")
+				}))
+				bindTestEvidence(s, prov)
+				key := providerModelKey{prov.Name, "model"}
+				epoch := s.reportEpoch(key)
+				hold := holdPublicationClose{s.upstreamClient.Transport, make(chan struct{}), make(chan struct{})}
+				s.upstreamClient.Transport = hold
+				defer func() { s.upstreamClient.Transport = hold.base }()
+				ar, st := s.attestAndCache(t.Context(), httptest.NewRecorder(), prov, "model", &modelStats{})
+				if st != "" || !ar.E2EEActive {
+					t.Fatal("missing test authorization")
+				}
+				done := make(chan relayResult, 1)
+				go func() { done <- relayPublicationAttempt(t, s, prov, ar) }()
+				select {
+				case <-hold.started:
+					checkPublicationInvalidated(t, s, key, epoch)
+					close(hold.release)
+				case <-done:
+					t.Fatal("response was not closed")
+				}
+				if result := (<-done); result.status == "" {
+					t.Error("accepted invalid response")
+				}
+			})
+		}
+	})
+}
+
+// A blocked client must not extend the lifetime of a failed publication.
+type blockedRelayWriter struct {
+	*inferenceRecorder
+	started, release chan struct{}
+	stream           bool
+}
+
+func (w *blockedRelayWriter) Flush() {
+	if w.stream && strings.Contains(w.Body.String(), "event: error") {
+		close(w.started)
+		<-w.release
+	}
+	w.inferenceRecorder.Flush()
+}
+
+func (w *blockedRelayWriter) WriteHeader(code int) {
+	if !w.stream && code >= 400 {
+		close(w.started)
+		<-w.release
+	}
+	w.inferenceRecorder.WriteHeader(code)
+}
+
+func TestPublicationRemovedBeforeErrorDelivery(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		for _, stream := range []bool{false, true} {
+			s, prov := newPublicationTestServer(t, authority, keyAttester{newVeniceSigningKey(t)}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"choices":[{},{}]}`+"\n\n")
+			}))
+			bindTestEvidence(s, prov)
+			key := providerModelKey{prov.Name, "model"}
+			epoch := s.reportEpoch(key)
+			ar, st := s.attestAndCache(t.Context(), httptest.NewRecorder(), prov, "model", &modelStats{})
+			if st != "" || !ar.E2EEActive {
+				t.Fatal("missing authorization")
+			}
+			w := &blockedRelayWriter{newInferenceRecorder(), make(chan struct{}), make(chan struct{}), stream}
+			done := make(chan relayResult, 1)
+			go func() {
+				done <- s.relayWithRetry(t.Context(), w, prov, "model", []byte(publicationTestBody), ar, &modelStats{}, stream, "/api/v1/chat/completions", e2ee.EndpointChat, "application/json")
+			}()
+			select {
+			case <-w.started:
+				checkPublicationInvalidated(t, s, key, epoch)
+				close(w.release)
+			case <-done:
+				t.Fatal("missing terminal error delivery")
+			}
+			if result := <-done; result.status != "e2ee_decrypt_failed" {
+				t.Errorf("wrong relay outcome %q", result.status)
+			}
+			checkPublicationInvalidated(t, s, key, epoch)
 		}
 	})
 }

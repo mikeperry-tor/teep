@@ -66,8 +66,7 @@ func relayStreamChutes(
 ) (StreamStats, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return StreamStats{}, fmt.Errorf("%w: streaming not supported", ErrRelayFailed)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: streaming not supported", ErrRelayFailed), http.StatusInternalServerError, "streaming not supported"}
 	}
 
 	scanner, cleanup := NewSSEScanner(body)
@@ -100,10 +99,11 @@ func relayStreamChutes(
 		var event map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(data), &event); err != nil {
 			log.ErrorContext(ctx, "chutes stream: parse event JSON", "err", err, "data_len", len(data))
+			failure := fmt.Errorf("%w: parse event: %w", ErrDecryptionFailed, err)
 			if headerWritten {
-				WriteSSEError(w, flusher, "chutes stream: unparseable event")
+				return stats, &relayError{failure, 0, "chutes stream: unparseable event"}
 			}
-			return stats, fmt.Errorf("%w: parse event: %w", ErrDecryptionFailed, err)
+			return stats, failure
 		}
 
 		if initB64, ok := event["e2e_init"]; ok {
@@ -122,10 +122,11 @@ func relayStreamChutes(
 			plaintext, err := handleChutesChunk(encB64, streamKey)
 			if err != nil {
 				log.ErrorContext(ctx, "chutes stream: chunk failed", "err", err)
+				failure := fmt.Errorf("%w: chunk: %w", ErrDecryptionFailed, err)
 				if headerWritten {
-					WriteSSEError(w, flusher, "chutes stream decryption failed")
+					return stats, &relayError{failure, 0, "chutes stream decryption failed"}
 				}
-				return stats, fmt.Errorf("%w: chunk: %w", ErrDecryptionFailed, err)
+				return stats, failure
 			}
 
 			if !headerWritten {
@@ -159,10 +160,11 @@ func relayStreamChutes(
 			// The e2e_error value is an upstream error message, which is
 			// inference content: log only its length.
 			log.ErrorContext(ctx, "chutes stream: server-side E2E error", "error_bytes", len(errMsg))
+			failure := fmt.Errorf("%w: server-side E2E error", ErrDecryptionFailed)
 			if headerWritten {
-				WriteSSEError(w, flusher, "chutes server-side E2E error")
+				return stats, &relayError{failure, 0, "chutes server-side E2E error"}
 			}
-			return stats, fmt.Errorf("%w: server-side E2E error", ErrDecryptionFailed)
+			return stats, failure
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -182,13 +184,11 @@ func RelayNonStreamChutes(ctx context.Context, w http.ResponseWriter, body io.Re
 	blob, err := io.ReadAll(io.LimitReader(body, maxChutesBlobBytes+1))
 	if err != nil {
 		slog.ErrorContext(ctx, "chutes E2EE non-stream read failed", "err", err)
-		http.Error(w, "response read failed", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: read response blob: %w", ErrRelayFailed, err)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: read response blob: %w", ErrRelayFailed, err), http.StatusBadGateway, "response read failed"}
 	}
 	if len(blob) > maxChutesBlobBytes {
 		slog.ErrorContext(ctx, "chutes E2EE non-stream response exceeds limit", "max_bytes", maxChutesBlobBytes)
-		http.Error(w, "response too large", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: response blob exceeds %d bytes", ErrRelayFailed, maxChutesBlobBytes)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: response blob exceeds %d bytes", ErrRelayFailed, maxChutesBlobBytes), http.StatusBadGateway, "response too large"}
 	}
 	result, err := session.DecryptResponseBlobChutes(blob)
 	if err != nil {

@@ -3418,8 +3418,9 @@ func TestPrepareUpstreamHeaders_NearCloudSession(t *testing.T) {
 func TestRelayStream_EmptyBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 
-	_, _ = e2ee.RelayStream(context.Background(), rec, strings.NewReader(""), nil, e2ee.EndpointChat)
+	_, err := e2ee.RelayStream(context.Background(), rec, strings.NewReader(""), nil, e2ee.EndpointChat)
 
+	e2ee.WriteRelayError(rec, err)
 	t.Logf("status: %d, body: %q", rec.Code, rec.Body.String())
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
@@ -3515,8 +3516,9 @@ func TestRelayReassembledNonStream_MalformedSSE(t *testing.T) {
 	rec := httptest.NewRecorder()
 
 	// No valid SSE data lines — should fail during reassembly.
-	_, _ = e2ee.RelayReassembledNonStream(context.Background(), rec, strings.NewReader("not valid sse"), nil, e2ee.EndpointChat)
+	_, err := e2ee.RelayReassembledNonStream(context.Background(), rec, strings.NewReader("not valid sse"), nil, e2ee.EndpointChat)
 
+	e2ee.WriteRelayError(rec, err)
 	t.Logf("status: %d, body: %q", rec.Code, rec.Body.String())
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)

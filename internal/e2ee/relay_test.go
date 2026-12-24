@@ -849,6 +849,10 @@ func TestRelayReassembledNonStream_DecryptError(t *testing.T) {
 	if !errors.Is(err, ErrDecryptionFailed) {
 		t.Errorf("error should wrap ErrDecryptionFailed, got: %v", err)
 	}
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}
@@ -866,6 +870,10 @@ func TestRelayStream_EmptyBody(t *testing.T) {
 	}
 
 	// Empty body should produce a bad gateway error.
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}
@@ -2468,6 +2476,10 @@ func TestRelayNonStream_DecryptError_ReturnsDecryptionFailed(t *testing.T) {
 	if !errors.Is(err, ErrDecryptionFailed) {
 		t.Errorf("error should wrap ErrDecryptionFailed, got: %v", err)
 	}
+	if rec.Body.Len() != 0 {
+		t.Fatal("relay wrote error before transport decision")
+	}
+	WriteRelayError(rec, err)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
 	}

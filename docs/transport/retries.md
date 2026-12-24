@@ -95,12 +95,24 @@ the same checks apply to their protected fields. If a call cannot be
 decoded, teep rejects the event and still checks independent calls. No
 rejected event contributes output or updates session state.
 
-Phala Cloud receipt failures, keyset changes and refused sessions end the
+If a Phala Cloud stream fails decryption or authentication after delivery starts, teep
+removes the generation used and records its cooldown before reading the
+remaining stream or fetching the receipt. A replacement generation is
+unaffected. Teep still checks the receipt with the original authorization.
+The receipt result cannot cancel the cooldown.
+
+By themselves, Phala Cloud receipt failures, keyset changes and refused sessions end the
 generation without a cooldown: a network cut of an honest stream also fails
 the receipt, and a cooldown would block every client for its whole length;
 for a keyset change or a refused session, verifying again is the remedy.
 
-Response authentication failures record the configured negative-cache cooldown
+For a cached attestation report and signing key, a terminal decryption
+failure invalidates the matching publication before response cleanup.
+Teep cancels the upstream request without draining the untrusted body.
+A later publication remains available. Chutes retains its separate
+instance retry policy.
+
+For the authorization store, response authentication failures record the configured negative-cache cooldown
 atomically with generation removal. Concurrent failures of that generation do
 not extend the cooldown, and late failures cannot affect a replacement. After
 the cooldown, acquisition requires full verification. A zero negative-cache TTL

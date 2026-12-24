@@ -77,6 +77,11 @@ func TestRelayInputFailureRetainsWarningAfterCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, relayErr := relayResponse(ctx, writer, strings.NewReader(tc.body), nil, nil, tc.stream, e2ee.EndpointChat)
+			finishRelay(writer, relayErr, func() {
+				if ctx.Err() != nil {
+					t.Error("wrote error before classification")
+				}
+			})
 			if relayErr == nil || !strings.Contains(relayErr.Error(), tc.diagnostic) {
 				t.Fatalf("missing input failure: %v", relayErr)
 			}

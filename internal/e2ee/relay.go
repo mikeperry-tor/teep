@@ -1400,6 +1400,36 @@ func sortedToolCalls(calls map[int]*reassembledToolCall) []reassembledToolCall {
 	return result
 }
 
+// A relay can write successful content immediately. Return terminal
+// error output to the transport so it can retire the failed authorization
+// before a client write blocks. A zero status means SSE has already begun.
+type relayError struct {
+	error
+	status  int
+	message string
+}
+
+func (f *relayError) Unwrap() error { return f.error }
+
+// WriteRelayError emits only the fixed public diagnostic selected by the
+// relay. Use the original writer after the transport finishes invalidation.
+func WriteRelayError(w http.ResponseWriter, err error) {
+	failure, ok := errors.AsType[*relayError](err)
+	if !ok {
+		return
+	}
+	if failure.status != 0 {
+		http.Error(w, failure.message, failure.status)
+		return
+	}
+	// The relay checked this capability before starting the stream.
+	if flusher, ok := w.(http.Flusher); ok {
+		WriteSSEError(w, flusher, failure.message)
+	} else {
+		slog.Error("stream error delivery requires a flusher")
+	}
+}
+
 // RelayStream reads an SSE stream from body, decrypts chunks when session is
 // non-nil, and writes the decrypted SSE lines to w. Returns token throughput
 // stats and a non-nil error: ErrDecryptionFailed on decryption failure,
@@ -1408,8 +1438,7 @@ func sortedToolCalls(calls map[int]*reassembledToolCall) []reassembledToolCall {
 func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, session Decryptor, endpoint EndpointType) (StreamStats, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return StreamStats{}, fmt.Errorf("%w: streaming not supported", ErrRelayFailed)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: streaming not supported", ErrRelayFailed), http.StatusInternalServerError, "streaming not supported"}
 	}
 
 	scanner, cleanup := NewSSEScanner(body)
@@ -1417,11 +1446,9 @@ func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, ses
 
 	if !scanner.Scan() {
 		if err := scanner.Err(); err != nil {
-			http.Error(w, "upstream stream error", http.StatusBadGateway)
-			return StreamStats{}, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+			return StreamStats{}, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "upstream stream error"}
 		}
-		http.Error(w, "empty upstream stream", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: empty upstream stream", ErrRelayFailed)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: empty upstream stream", ErrRelayFailed), http.StatusBadGateway, "empty upstream stream"}
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -1436,8 +1463,7 @@ func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, ses
 	process := func(line string) bool {
 		ignore, err := CheckStreamLine(line, session)
 		if err != nil {
-			WriteSSEError(w, flusher, "upstream stream failed")
-			decryptErr = fmt.Errorf("%w: %w", ErrRelayFailed, err)
+			decryptErr = &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), 0, "upstream stream failed"}
 			return true
 		}
 		if ignore {
@@ -1446,8 +1472,7 @@ func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, ses
 		if data, ok := SSEData(line); ok && data == "[DONE]" {
 			stats.EndMarkerSeen = true
 			if err := FinishSSE(scanner); err != nil {
-				decryptErr = fmt.Errorf("%w: SSE completion: %w", ErrRelayFailed, err)
-				WriteSSEError(w, flusher, "stream completion failed")
+				decryptErr = &relayError{fmt.Errorf("%w: SSE completion: %w", ErrRelayFailed, err), 0, "stream completion failed"}
 				return true
 			}
 		}
@@ -1479,8 +1504,7 @@ func RelayStream(ctx context.Context, w http.ResponseWriter, body io.Reader, ses
 		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
 	}
 	if err := CheckSSEEndMarker(session, endpoint, false); err != nil {
-		WriteSSEError(w, flusher, "stream completion failed")
-		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return stats, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), 0, "stream completion failed"}
 	}
 	return stats, decryptErr
 }
@@ -1512,8 +1536,7 @@ func relaySSELine(ctx context.Context, w http.ResponseWriter, flusher http.Flush
 	decrypted, meta, err := decryptStreamEvent(data, session, endpoint)
 	if err != nil {
 		slog.ErrorContext(ctx, "SSE response processing failed", "err", err)
-		WriteSSEError(w, flusher, "stream response processing failed")
-		return true, 0, nil, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return true, 0, nil, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), 0, "stream response processing failed"}
 	}
 
 	fmt.Fprintf(w, "data: %s\n\n", decrypted)
@@ -1529,8 +1552,7 @@ func relaySSELine(ctx context.Context, w http.ResponseWriter, flusher http.Flush
 func RelayReassembledNonStream(ctx context.Context, w http.ResponseWriter, body io.Reader, session Decryptor, endpoint EndpointType) (StreamStats, error) {
 	result, stats, err := ReassembleNonStream(body, session, endpoint)
 	if err != nil {
-		http.Error(w, "response reassembly failed", http.StatusBadGateway)
-		return stats, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return stats, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "response reassembly failed"}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1547,13 +1569,11 @@ func RelayReassembledNonStream(ctx context.Context, w http.ResponseWriter, body 
 func RelayNonStreamForEndpoint(ctx context.Context, w http.ResponseWriter, body io.Reader, session Decryptor, endpoint EndpointType) (StreamStats, error) {
 	responseBody, err := io.ReadAll(io.LimitReader(body, MaxNonStreamResponseBytes+1))
 	if err != nil {
-		http.Error(w, "failed to read upstream response", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "failed to read upstream response"}
 	}
 
 	if len(responseBody) > MaxNonStreamResponseBytes {
-		http.Error(w, "upstream response exceeds size limit", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: upstream response exceeds 10 MiB", ErrRelayFailed)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: upstream response exceeds 10 MiB", ErrRelayFailed), http.StatusBadGateway, "upstream response exceeds size limit"}
 	}
 
 	if session == nil {
@@ -1568,8 +1588,7 @@ func RelayNonStreamForEndpoint(ctx context.Context, w http.ResponseWriter, body 
 	decrypted, err := DecryptNonStreamResponseForEndpoint(responseBody, session, endpoint)
 	if err != nil {
 		slog.ErrorContext(ctx, "non-stream decryption failed", "err", err)
-		http.Error(w, "response decryption failed", http.StatusBadGateway)
-		return StreamStats{}, fmt.Errorf("%w: %w", ErrRelayFailed, err)
+		return StreamStats{}, &relayError{fmt.Errorf("%w: %w", ErrRelayFailed, err), http.StatusBadGateway, "response decryption failed"}
 	}
 
 	w.Header().Set("Content-Type", "application/json")

@@ -150,14 +150,15 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 		pass := exchangeCounts{Passed: 1}
 		allowed := exchangeCounts{AllowedFailures: 1}
 		failure := exchangeCounts{EnforcedFailures: 1}
+		const badMAC = "data: " + `{"id":"chatcmpl-1","choices":[{"delta":{"content":"plaintext-answer"}}],"e2ee_mac":"invalid"}` + "\n\ndata: [DONE]\n\n"
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
 		for _, tc := range []phalaCase{
 			{name: "v2 malformed JSON", firstEvent: "{", served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
 			{name: "v2 malformed JSON reassembly", firstEvent: "{", plain: true, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
 			{name: "v2 clear content", firstEvent: `{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"plaintext-answer"}}]}`, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
 			{name: "v2 malformed JSON with signed tail", tailAfterFirst: "data: {\n\n", signTail: true, served: testKeysetA, wantErr: true, wantRelayed: true, wantReceiptGET: true, wantReceipt: pass, wantRewrite: allowed},
-			{name: "v2.1 mixed stream", v21: true, signedDelta: map[string]any{"content": "clear", "tool_calls": 7}, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
-			{name: "v2.1 mixed reassembly", plain: true, v21: true, signedDelta: map[string]any{"tool_calls": []any{7, map[string]any{"function": map[string]any{"arguments": "clear"}}}}, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
+			{name: "v2.1 mixed stream", v21: true, signedDelta: map[string]any{"content": "plaintext-answer", "tool_calls": 7}, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
+			{name: "v2.1 mixed reassembly", plain: true, v21: true, signedDelta: map[string]any{"tool_calls": []any{7, map[string]any{"function": map[string]any{"arguments": "plaintext-answer"}}}}, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
 			{name: "v2.1 schema only", v21: true, signedDelta: map[string]any{"tool_calls": 7}, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
 			{name: "v2.1 schema only reassembly", plain: true, v21: true, signedDelta: map[string]any{"tool_calls": 7}, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
 			{name: "v2.1 empty data", v21: true, firstEvent: " ", served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
@@ -165,6 +166,8 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "v2.1 stream", v21: true, served: testKeysetA, wantReceiptGET: true, wantRelayed: true, wantReceipt: pass, wantRewrite: allowed},
 			{name: "v2.1 reassembly", v21: true, plain: true, served: testKeysetA, wantReceiptGET: true, wantRelayed: true, wantReceipt: pass, wantRewrite: allowed},
 			{name: "v2.1 version mismatch", v21: true, wrongVersion: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
+			{name: "v2.1 late MAC valid receipt", v21: true, tailAfterFirst: badMAC, signTail: true, served: testKeysetA, wantErr: true, wantRelayed: true, ended: true, wantReceiptGET: true, wantReceipt: pass, wantRewrite: allowed, wantDecryptionFailure: true},
+			{name: "v2.1 late MAC mismatched receipt", v21: true, tailAfterFirst: badMAC, served: testKeysetA, wantErr: true, wantRelayed: true, ended: true, wantReceiptGET: true, wantReceipt: failure, wantDecryptionFailure: true},
 			{name: "v2.1 metadata MAC", v21: true, tamperMAC: true, wantDecryptionFailure: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
 			{name: "v2.1 reordered events", v21: true, reorder: true, served: testKeysetA, wantErr: true, ended: true, wantRelayed: true, wantReceipt: failure, wantReceiptGET: true},
 			{name: "v2.1 reordered held events", v21: true, plain: true, reorder: true, served: testKeysetA, wantErr: true, ended: true, wantReceipt: failure, wantReceiptGET: true},
@@ -663,6 +666,13 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		t.Fatal(err)
 	}
 	value := loadTestAuthorization(t, server.authorizations, key, candidate)
+	if tc.wantDecryptionFailure && tc.wantRelayed {
+		server.tailClaimHook = func() {
+			if _, ok := server.authorizations.acquire(key); ok || !server.negCache.IsBlocked(key.ProviderName(), key.EvidenceScope().SingleflightKey()) {
+				t.Error("failed authorization still available or cooldown missing before receipt check")
+			}
+		}
+	}
 	if tc.explore {
 		prov.ChatPath = "/v1/chat/completions"
 		server.providers = map[string]*provider.Provider{prov.Name: prov}
@@ -714,7 +724,7 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	stats := server.authorizedStats(input)
 	recordTokPerSec(stats, e2ee.StreamStats{Tokens: 17, Duration: 500 * time.Millisecond})
 	started := time.Now()
-	_, err = server.inferAuthorized(ctx, w, input)
+	err = runPhalaRelay(ctx, t, server, input, tc, w, rec, &receiptGETs)
 	if elapsed := time.Since(started); tc.maxElapsed > 0 && elapsed > tc.maxElapsed {
 		t.Errorf("the request took %s, want at most %s: the drain held the handler past its bound", elapsed, tc.maxElapsed)
 	}
@@ -724,6 +734,33 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	checkPhalaResponse(t, tc, rec, receiptGETs.Load())
 	checkPhalaMetrics(t, tc, stats)
 	checkPhalaAuthorization(t, tc, server, key, value.generation, err)
+}
+
+func runPhalaRelay(ctx context.Context, t *testing.T, server *Server, input *authorizedRequest, tc *phalaCase, w http.ResponseWriter, rec *inferenceRecorder, receiptGETs *atomic.Int32) error {
+	t.Helper()
+	key := input.key
+	var err error
+	if tc.wantDecryptionFailure && tc.wantRelayed {
+		blocked := &blockedRelayWriter{rec, make(chan struct{}), make(chan struct{}), true}
+		done := make(chan error, 1)
+		go func() { _, relayErr := server.inferAuthorized(ctx, blocked, input); done <- relayErr }()
+		select {
+		case <-blocked.started:
+			if _, ok := server.authorizations.acquire(key); ok || !server.negCache.IsBlocked(key.ProviderName(), key.EvidenceScope().SingleflightKey()) {
+				t.Error("failed authorization still usable during error delivery")
+			}
+			if receiptGETs.Load() != 0 {
+				t.Error("unexpected receipt before stream error")
+			}
+			close(blocked.release)
+			err = <-done
+		case <-done:
+			t.Fatal("missing stream error")
+		}
+	} else {
+		_, err = server.inferAuthorized(ctx, w, input)
+	}
+	return err
 }
 
 func checkPhalaMetrics(t *testing.T, tc *phalaCase, stats *modelStats) {
@@ -744,7 +781,7 @@ func checkPhalaMetrics(t *testing.T, tc *phalaCase, stats *modelStats) {
 
 func checkPhalaAuthorization(t *testing.T, tc *phalaCase, server *Server, key provider.AuthorizationKey, generation authorizationGeneration, err error) {
 	t.Helper()
-	if tc.signedDelta != nil || tc.firstEvent != "" || tc.tamperMAC || tc.signTail {
+	if tc.wantDecryptionFailure || tc.signedDelta != nil || tc.firstEvent != "" || tc.tamperMAC || tc.signTail {
 		if got := errors.Is(err, e2ee.ErrDecryptionFailed); got != tc.wantDecryptionFailure {
 			t.Errorf("decryption failure = %v, want %v", got, tc.wantDecryptionFailure)
 		}

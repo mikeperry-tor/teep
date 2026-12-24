@@ -508,6 +508,13 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 		target = held
 	}
 	streamStats, err := relayResponse(ctx, target, body, ur.Session, ur.Meta, input.stream, input.endpoint)
+	// Check any delivered stream with its original receipt pins after
+	// recording a decryption failure and its cooldown.
+	finishRelay(target, err, func() {
+		if errors.Is(err, e2ee.ErrDecryptionFailed) {
+			invalidate("response_decryption")
+		}
+	})
 	switch {
 	case receipt == nil:
 	case err == nil:
@@ -528,9 +535,6 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 		}
 	}
 	result.streamStats = streamStats
-	if errors.Is(err, e2ee.ErrDecryptionFailed) {
-		invalidate("response_decryption")
-	}
 	return err
 }
 

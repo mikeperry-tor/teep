@@ -199,6 +199,13 @@ The request outcome (E2EE failure or success) applies to the publication of
 the key that the request used, not to the report that the request enforced
 before a later verification published.
 
+Both proxy paths decide whether an attempt can retry before they
+deliver a relay error. For a terminal decryption failure, the transport
+first rejects the matching authorization generation or report publication.
+A blocked HTTP error, SSE flush, receipt check or upstream cleanup cannot
+extend its use by concurrent requests. A late failure keeps a newer
+generation or publication intact.
+
 An E2EE decryption failure deletes both cache entries and, except for Chutes,
 records the failure. A verification that started before the failure does not
 publish its result, its waiting requests fail, and the next request starts a
