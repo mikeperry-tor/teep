@@ -3,6 +3,7 @@ package attestation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -133,7 +134,11 @@ func (m *SupplyChainMemo) CheckSigstoreDigests(ctx context.Context, rc *RekorCli
 	}
 	out := make([]SigstoreResult, 0, len(digests))
 	for _, d := range digests {
-		out = append(out, m.sigstore[d])
+		result, ok := m.sigstore[d]
+		if !ok {
+			result = SigstoreResult{Digest: d, Err: errors.New("missing Sigstore lookup result")}
+		}
+		out = append(out, result)
 	}
 	return out
 }
@@ -154,13 +159,13 @@ func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorCli
 			continue
 		}
 		if m == nil {
-			out[i] = rc.resolveWithin(ctx, reg.lookupLimit, reg, r, repo, img)
+			out[i] = rc.resolveWithin(ctx, reg.lookupLimit, reg, &r, repo, img)
 			continue
 		}
 		key := repoKey(r.Digest, repo)
 		if _, ok := m.index[key]; !ok {
 			start := time.Now()
-			m.index[key] = rc.resolveWithin(ctx, reg.lookupLimit-m.indexTime, reg, r, repo, img)
+			m.index[key] = rc.resolveWithin(ctx, reg.lookupLimit-m.indexTime, reg, &r, repo, img)
 			m.indexTime += time.Since(start)
 		}
 		out[i] = m.index[key]
@@ -171,7 +176,7 @@ func (m *SupplyChainMemo) ResolveSignedIndexes(ctx context.Context, rc *RekorCli
 // resolveWithin returns resolveSignedIndex with the time that is left for
 // signed image index lookups.
 func (rc *RekorClient) resolveWithin(ctx context.Context, left time.Duration, reg *RegistryClient,
-	r SigstoreResult, repo string, img *ImageProvenance,
+	r *SigstoreResult, repo string, img *ImageProvenance,
 ) SigstoreResult {
 	limit := fmt.Errorf("the signed image index lookups of one verification reached their limit of %s", reg.lookupLimit)
 	ctx, cancel := context.WithTimeoutCause(ctx, left, limit)

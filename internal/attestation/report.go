@@ -1149,7 +1149,7 @@ type ReportInput struct {
 	Policy            MeasurementPolicy
 	ImageRepos        []string
 	GatewayImageRepos []string
-	DigestToRepo      map[string]string // digest hex → normalized image repo, for policy checks
+	Inventory         ComposeInventory
 	SupplyChainPolicy *SupplyChainPolicy
 
 	TDX        *TDXVerifyResult
@@ -1392,6 +1392,9 @@ func unverifiedEvidence(in *ReportInput) []string {
 		return nil
 	}
 	var missing []string
+	if in.Inventory.Err != nil {
+		missing = append(missing, "compose service images")
+	}
 	if in.Raw.GatewayIntelQuote != "" && in.GatewayTDX == nil {
 		missing = append(missing, "gateway_intel_quote")
 	}
@@ -2531,6 +2534,9 @@ func evalBuildTransparencyLog(in *ReportInput) []FactorResult {
 		return []FactorResult{buildTransparencyNoRekor(in, scPolicy)}
 	}
 
+	if detail := missingSigner(in); detail != "" {
+		return factor(TierSupplyChain, FactorBuildTransparency, Fail, detail)
+	}
 	return []FactorResult{rekorProvenanceResult(in, scPolicy)}
 }
 
@@ -2717,7 +2723,7 @@ func rekorProvenanceResult(in *ReportInput, scPolicy *SupplyChainPolicy) FactorR
 
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
-		imageRepo := in.DigestToRepo[r.Digest]
+		imageRepo := in.Inventory.repository(r.batch, r.Digest)
 		var img *ImageProvenance
 		if scPolicy != nil {
 			img = scPolicy.Lookup(imageRepo)
@@ -3019,6 +3025,41 @@ func evalTinfoilProviderSignerRecognition(sc *TinfoilSupplyChainResult, policy *
 		Detail: "Tinfoil signer recognized for " + strings.Join(repos, ", ")}
 }
 
+// missingSigner returns the first component without a provenance result.
+// The Sigstore lookup can fail independently of either signer requirement.
+func missingSigner(in *ReportInput) string {
+	return missingComponent(in, "signer", func(batch int, digest string) bool {
+		for i := range in.Rekor {
+			r := &in.Rekor[i]
+			if r.batch == batch && subtle.ConstantTimeCompare([]byte(digest), []byte(r.Digest)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func missingComponent(in *ReportInput, evidence string, found func(int, string) bool) string {
+	for _, img := range in.Inventory.Images {
+		if img.Digest == "" {
+			return fmt.Sprintf("service %q has no image digest", img.Service)
+		}
+	}
+	for batch, group := range in.Inventory.Batches {
+		for _, digest := range slices.Sorted(maps.Keys(group.Repositories)) {
+			repo := group.Repositories[digest]
+			rule := in.SupplyChainPolicy.Lookup(repo)
+			if rule != nil && rule.Provenance == ComposeBindingOnly {
+				continue
+			}
+			if !found(batch, digest) {
+				return fmt.Sprintf("missing %s evidence for component %q", evidence, repo)
+			}
+		}
+	}
+	return ""
+}
+
 func evalComposeProviderSignerRecognition(in *ReportInput) FactorResult {
 	scPolicy := in.SupplyChainPolicy
 	if !scPolicy.HasSignedComponents() {
@@ -3028,6 +3069,9 @@ func evalComposeProviderSignerRecognition(in *ReportInput) FactorResult {
 	if len(in.Rekor) == 0 {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail,
 			Detail: "no Rekor provenance available for provider signer recognition"}
+	}
+	if detail := missingSigner(in); detail != "" {
+		return FactorResult{Tier: TierSupplyChain, Name: FactorProviderSigner, Status: Fail, Detail: detail}
 	}
 	checked := 0
 	for i := range in.Rekor {
@@ -3129,6 +3173,9 @@ func evalComposeComponentSignatureRecognition(in *ReportInput) FactorResult {
 		return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail,
 			Detail: "no Rekor provenance available for component signature recognition"}
 	}
+	if detail := missingSigner(in); detail != "" {
+		return FactorResult{Tier: TierSupplyChain, Name: FactorComponentSignature, Status: Fail, Detail: detail}
+	}
 	checked := 0
 	for i := range in.Rekor {
 		r := &in.Rekor[i]
@@ -3161,7 +3208,7 @@ func evalComposeComponentSignatureRecognition(in *ReportInput) FactorResult {
 }
 
 func componentRepoForDigest(in *ReportInput, r *RekorProvenance, factorName string) (string, *FactorResult) {
-	repo := strings.TrimSpace(in.DigestToRepo[r.Digest])
+	repo := strings.TrimSpace(in.Inventory.repository(r.batch, r.Digest))
 	if repo != "" {
 		return repo, nil
 	}
@@ -3338,6 +3385,29 @@ func evalComposeBinding(in *ReportInput) []FactorResult {
 	}
 }
 func evalSigstoreVerification(in *ReportInput) []FactorResult {
+	results := sigstoreCoverage(in)
+	for _, image := range in.Inventory.Images {
+		if rule := in.SupplyChainPolicy.Lookup(image.Repository); rule != nil && rule.Provenance == ComposeBindingOnly {
+			results[0].Detail += ". Teep did not request optional lookups for compose-only images. Diagnostics were not refreshed."
+			break
+		}
+	}
+	return results
+}
+
+func sigstoreCoverage(in *ReportInput) []FactorResult {
+	missing := missingComponent(in, "Sigstore", func(batch int, digest string) bool {
+		for i := range in.Sigstore {
+			r := &in.Sigstore[i]
+			if r.batch == batch && subtle.ConstantTimeCompare([]byte(digest), []byte(r.Digest)) == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	if missing != "" {
+		return factor(TierSupplyChain, FactorSigstoreVerify, Fail, missing)
+	}
 	if in.Raw != nil && in.Raw.BackendFormat == FormatACI1 && len(in.Sigstore) == 0 {
 		// ACI/1 publishes no image digests for the inference host — a
 		// permanent structural absence. Fail rather than Skip so the gap
@@ -3346,6 +3416,9 @@ func evalSigstoreVerification(in *ReportInput) []FactorResult {
 		// and evaluate below.
 		return factor(TierSupplyChain, FactorSigstoreVerify, Fail,
 			"ACI/1 publishes no image digests for the inference host; Sigstore verification is not possible")
+	}
+	if len(in.Inventory.Images) > 0 && len(in.Inventory.Batches) == 0 {
+		return factor(TierSupplyChain, FactorSigstoreVerify, NotApplicable, "image policy requires compose binding alone")
 	}
 	if len(in.Sigstore) == 0 {
 		return factor(TierSupplyChain, FactorSigstoreVerify, Skip, "no component digests to verify")
@@ -3357,8 +3430,8 @@ func evalSigstoreVerification(in *ReportInput) []FactorResult {
 		if r.OK {
 			continue
 		}
-		if scPolicy != nil && len(in.DigestToRepo) > 0 {
-			repo := in.DigestToRepo[r.Digest]
+		if scPolicy != nil && len(in.Inventory.Batches) > 0 {
+			repo := in.Inventory.repository(r.batch, r.Digest)
 			img := scPolicy.Lookup(repo)
 			if img != nil && img.Provenance == ComposeBindingOnly {
 				composeOnly++

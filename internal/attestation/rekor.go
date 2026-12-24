@@ -107,6 +107,7 @@ var (
 // RekorProvenance holds the build provenance metadata extracted from a Rekor
 // transparency log entry's Fulcio certificate.
 type RekorProvenance struct {
+	batch            int // index of the repository lookup group in the report
 	Digest           string
 	HasCert          bool   // false = raw public key or non-Fulcio cert
 	HasNonFulcioCert bool   // true = X.509 cert present but missing Fulcio OIDC extensions

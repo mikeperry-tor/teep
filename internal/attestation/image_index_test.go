@@ -123,7 +123,7 @@ func TestResolveSignedIndexes(t *testing.T) {
 			digestToRepo := map[string]string{launcherManifest: launcherRepo}
 			results := memo.CheckSigstoreDigests(t.Context(), rc, []string{launcherManifest})
 			results = memo.ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
-			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})
+			factors := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(digestToRepo), SupplyChainPolicy: &launcherPolicy})
 			if tc.wantErr != "" {
 				if results[0].OK || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), tc.wantErr) {
 					t.Fatalf("result = %+v, want error containing %q", results[0], tc.wantErr)
@@ -517,7 +517,7 @@ func TestResolveSignedIndexesErrorText(t *testing.T) {
 			digestToRepo := map[string]string{launcherManifest: launcherRepo}
 			results := []SigstoreResult{{Digest: launcherManifest, Status: http.StatusNotFound}}
 			results = NewSupplyChainMemo().ResolveSignedIndexes(t.Context(), rc, reg, results, digestToRepo, &launcherPolicy)
-			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, DigestToRepo: digestToRepo, SupplyChainPolicy: &launcherPolicy})[0].Detail
+			detail := evalSigstoreVerification(&ReportInput{Sigstore: results, Inventory: testInventory(digestToRepo), SupplyChainPolicy: &launcherPolicy})[0].Detail
 			if !strings.Contains(detail, "unknown fields") || !strings.Contains(detail, tc.want) {
 				t.Errorf("detail = %.300q, want it to contain %q", detail, tc.want)
 			}
