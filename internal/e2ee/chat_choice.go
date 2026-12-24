@@ -9,11 +9,54 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
+// Declare every protected path, including its containers. Keep values
+// encrypted as a unit opaque so user-defined names inside a tool schema
+// or content array cannot collide with protocol names.
+type chatFunction struct {
+	Name        json.RawMessage `json:"name,omitempty"`
+	Arguments   json.RawMessage `json:"arguments,omitempty"`
+	Description json.RawMessage `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+type chatTool struct {
+	Function *chatFunction `json:"function,omitempty"`
+}
+
+type chatRequestMessage struct {
+	Content          json.RawMessage `json:"content,omitempty"`
+	Reasoning        json.RawMessage `json:"reasoning,omitempty"`
+	ReasoningContent json.RawMessage `json:"reasoning_content,omitempty"`
+	Refusal          json.RawMessage `json:"refusal,omitempty"`
+	Name             json.RawMessage `json:"name,omitempty"`
+	Audio            *struct {
+		Data json.RawMessage `json:"data,omitempty"`
+	} `json:"audio,omitempty"`
+	ToolCalls    []chatTool      `json:"tool_calls,omitempty"`
+	FunctionCall json.RawMessage `json:"function_call,omitempty"`
+}
+
+// Selectors can also be strings. Only objects have nested protocol keys.
+func checkChatSelector(raw json.RawMessage, target any) error {
+	if raw == nil || IsJSONNull(raw) || jsonRawStartsWithToken(raw, '"') {
+		return nil
+	}
+	if _, _, err := jsonstrict.Unmarshal(raw, target); err != nil {
+		return errors.New("invalid encrypted chat selector")
+	}
+	return nil
+}
+
 // CheckSingleChatRequest checks the original request before a model
-// rewrite can collapse duplicate n fields. An omitted n means one.
+// rewrite can collapse duplicate members or a case variant can pass
+// through field encryption as an extension. An omitted n means one.
 func CheckSingleChatRequest(body []byte) error {
 	var request struct {
-		N json.RawMessage `json:"n,omitempty"`
+		N            json.RawMessage      `json:"n,omitempty"`
+		Messages     []chatRequestMessage `json:"messages,omitempty"`
+		Tools        []chatTool           `json:"tools,omitempty"`
+		ToolChoice   json.RawMessage      `json:"tool_choice,omitempty"`
+		FunctionCall json.RawMessage      `json:"function_call,omitempty"`
 	}
 	if _, _, err := jsonstrict.Unmarshal(body, &request); err != nil {
 		return errors.New("invalid encrypted chat request")
@@ -21,7 +64,15 @@ func CheckSingleChatRequest(body []byte) error {
 	if request.N != nil && string(request.N) != "1" {
 		return errors.New("encrypted chat requires n=1")
 	}
-	return nil
+	if err := checkChatSelector(request.ToolChoice, &chatTool{}); err != nil {
+		return err
+	}
+	for i := range request.Messages {
+		if err := checkChatSelector(request.Messages[i].FunctionCall, &chatFunction{}); err != nil {
+			return err
+		}
+	}
+	return checkChatSelector(request.FunctionCall, &chatFunction{})
 }
 
 type chatEvent struct {

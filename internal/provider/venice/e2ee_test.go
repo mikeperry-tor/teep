@@ -467,3 +467,14 @@ func TestSingleEncryptedChatVenice(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleEncryptedChatVeniceRequestAlias(t *testing.T) {
+	raw := &attestation.RawAttestation{SigningKey: modelPubKeyHex(t)}
+	result, err := venice.NewE2EE().EncryptRequest([]byte(`{"messages":[{"role":"user","content":"ok","Content":"clear"}]}`), raw, e2ee.EndpointChat)
+	if result.Session != nil {
+		result.Session.Zero()
+	}
+	if err == nil || result.Session != nil || result.Body != nil {
+		t.Error("encrypted request retained a clear alias")
+	}
+}

@@ -95,6 +95,10 @@ file field name.
 
 For Venice, NearCloud and NearDirect encrypted chat, omit `n` or set
 it to the integer `1`. Teep rejects other values before attestation.
+Teep also rejects case variants of protected field names and their
+containers before rewriting the model or encrypting the request.
+This check includes nested function arguments. Names inside content
+and tool parameter schemas remain part of the value.
 The proxy and standalone probe accept at most one choice per event.
 The choice index must be zero or omitted. A usage event can carry an
 empty choice list. Teep rejects an extra choice or a different index
