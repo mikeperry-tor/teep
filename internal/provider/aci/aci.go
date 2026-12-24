@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,48 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
+// Optional claims carry no verification credit. Distinguish absence from
+// null and false, since an explicit omission claim must match the payload.
+type optionalFlag uint8
+
+const (
+	flagAbsent optionalFlag = iota
+	flagTrue
+	flagFalse
+)
+
+func (f *optionalFlag) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*f = flagTrue
+	case "false":
+		*f = flagFalse
+	default:
+		return errors.New("expected a boolean claim")
+	}
+	return nil
+}
+
+// The quote does not bind this claim. Validate the syntax and discard it.
+type optionalBuildDigest bool
+
+func (present *optionalBuildDigest) UnmarshalJSON(data []byte) error {
+	var wrapper struct {
+		Digest string `json:"digest"`
+	}
+	if _, _, err := jsonstrict.Unmarshal(append(append([]byte(`{"digest":`), data...), '}'), &wrapper); err != nil {
+		return err
+	}
+	if len(wrapper.Digest) != 64 {
+		return errors.New("expected a SHA-256 build digest")
+	}
+	if _, err := hex.DecodeString(wrapper.Digest); err != nil {
+		return errors.New("invalid SHA-256 build digest")
+	}
+	*present = true
+	return nil
+}
+
 // aciResponse is the JSON structure of an ACI/1 attestation response
 // (api_version == "aci/1") of the private-ai-gateway. It has a nested
 // "attestation" block (workload keyset, source provenance, evidence) and
@@ -26,6 +69,7 @@ import (
 // SEE: spec/aci.md in https://github.com/Dstack-TEE/private-ai-gateway —
 // the attested workload named by attestation.source_provenance.repo_url.
 type aciResponse struct {
+	GPUOmitted optionalFlag `json:"gpu_evidence_omitted,omitempty"`
 	// ACI/1-specific fields.
 	APIVersion           string         `json:"api_version"`
 	WorkloadKeysetDigest string         `json:"workload_keyset_digest"`
@@ -132,9 +176,10 @@ type ServerVerification struct {
 // in a JSON request body (PinSessions), so it does not use the list; it
 // checks only its shape.
 type aciServiceCaps struct {
-	SupportedE2EEVersions                 []string `json:"supported_e2ee_versions"`
-	SupportedMultipartConstraintEndpoints []string `json:"supported_multipart_constraint_endpoints,omitempty"`
-	Serving                               string   `json:"serving"`
+	TEEOnly                               optionalFlag `json:"tee_only,omitempty"`
+	SupportedE2EEVersions                 []string     `json:"supported_e2ee_versions"`
+	SupportedMultipartConstraintEndpoints []string     `json:"supported_multipart_constraint_endpoints,omitempty"`
+	Serving                               string       `json:"serving"`
 }
 
 // servedKeyset returns attestation.workload_keyset of body as a generic
@@ -230,10 +275,11 @@ type aciKey struct {
 // the quote-bound provenance is the gateway app_compose (evidence.app_compose),
 // whose hash the quote's MRConfigID and RTMR3 compose-hash event measure.
 type aciSourceProvenance struct {
-	RepoURL         string          `json:"repo_url"`
-	RepoCommit      string          `json:"repo_commit"`
-	ImageDigest     *string         `json:"image_digest"` // nullable
-	ImageProvenance json.RawMessage `json:"image_provenance"`
+	BuildOutput     optionalBuildDigest `json:"build_output_sha256,omitempty"`
+	RepoURL         string              `json:"repo_url"`
+	RepoCommit      string              `json:"repo_commit"`
+	ImageDigest     *string             `json:"image_digest"` // nullable
+	ImageProvenance json.RawMessage     `json:"image_provenance"`
 }
 
 // aciKeyCustody holds the key_custody object in ACI/1 responses: the
@@ -304,6 +350,9 @@ func Parse(ctx context.Context, body []byte, provider string) (*attestation.RawA
 	unknown, missing, err := jsonstrict.Unmarshal(body, &ar)
 	if err != nil {
 		return nil, fmt.Errorf("%s aci/1: unmarshal attestation response: %w", provider, err)
+	}
+	if ar.GPUOmitted != flagAbsent && (ar.GPUOmitted == flagTrue) != (ar.NvidiaPayload == "") {
+		return nil, fmt.Errorf("%s aci/1: inconsistent GPU evidence", provider)
 	}
 	gatewayVariant := ar.AllAttestations != nil
 	if gatewayVariant {
