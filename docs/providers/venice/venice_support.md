@@ -18,7 +18,7 @@ send no chat, even if a replay has no recorded result.
 ## Discovery and verification
 
 [Model discovery](../../../internal/provider/venice/models.go) lists entries
-from `/api/v1/models` that advertise TEE attestation or E2EE. A listing does
+from `/api/v1/models` that advertise TEE attestation or E2EE. Teep rejects the whole list if the data array is missing or null, an entry cannot be decoded, or a model ID is empty, has surrounding whitespace or repeats. A listing does
 not authenticate the model or its upstream alias. For `api.venice.ai`,
 teep defaults to the [ten exact model IDs and upstream names](../../../internal/config/venice_routes.go)
 from the [24 December 2026 catalog and route comparison](../../plans/venice_2026-12-24/README.md#route-comparison).
