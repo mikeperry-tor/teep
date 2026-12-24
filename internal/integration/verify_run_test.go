@@ -26,6 +26,11 @@ func buildVerifyRunConfig(providerName, baseURL string) (*config.Config, *config
 // veniceReplayConfig loads the normal TOML defaults without live credentials.
 func veniceReplayConfig(t *testing.T, baseURL string, disabled bool) (*config.Config, *config.Provider) {
 	t.Helper()
+	return loadVenicePolicy(t, baseURL, disabled, true)
+}
+
+func loadVenicePolicy(t *testing.T, baseURL string, disabled, historical bool) (*config.Config, *config.Provider) {
+	t.Helper()
 	for _, name := range []string{"TEEP_API_KEY", "TEEP_ALLOWED_HOSTS"} {
 		t.Setenv(name, "")
 		if err := os.Unsetenv(name); err != nil {
@@ -40,7 +45,8 @@ func veniceReplayConfig(t *testing.T, baseURL string, disabled bool) (*config.Co
 	if disabled {
 		data += "e2ee = false\n"
 	}
-	data += `[[providers.venice.routes]]
+	if historical {
+		data += `[[providers.venice.routes]]
 model="e2ee-qwen3-8-27b"
 upstream_model="Qwen/Qwen3.8-27B"
 protocol="v1"
@@ -56,6 +62,7 @@ upstream_model="z-ai/glm-5.2"
 protocol="v1"
 format="aci/1"
 `
+	}
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}

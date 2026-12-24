@@ -286,6 +286,14 @@ because only two of three required peers responded.
 | `response_schema` | Teep reported unknown fields including the build output hash. The field supplies no verified build provenance. |
 | `component_recognition`, `provider_signer_recognition`, `component_signature_recognition`, `sigstore_verification` | Teep extracted no model repositories, lacked signer policies for `grafana/alloy` and received HTTP 404 on a Sigstore lookup. The gateway compose binding alone cannot establish who published those images. |
 
+On replay with the current default policy, the December Qwen 2.5 report
+retains 16 allowed failures. The response schema passes. In its place
+`build_transparency_log` fails because the signed image checks lack evidence
+for the unlisted gateway services. The gateway TCB and PCK checks pass.
+The NVIDIA signature and nonce authenticate GPU evidence without binding
+the GPU to the inference host. The other four samples lack full collateral
+replays. See [Venice support](../providers/venice/venice_support.md).
+
 All five [December compatibility samples](../plans/venice_2026-12-24/README.md)
 advertised `2.1` and `tee_only: true` and included GPU payloads. These fields
 do not prove X25519 key custody, suite selection or TEE-only forwarding.

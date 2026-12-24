@@ -108,6 +108,21 @@ and with an explicit proxy opt-out. Both modes use a private configuration
 without API credentials. Replay restores recorded probe
 results and cannot establish live forwarding.
 
+The [December replay](../../../internal/integration/venice_december_test.go)
+uses the default routes. Both positive cases require a recorded successful
+encryption probe. The original GLM capture lacks the 56 source
+responses for the signed action history. The enforced actions check fails
+without them. The [supplemental archive](../../../internal/integration/testdata/venice_glm_sources.json.gz)
+contains public GitHub responses for those exact commits and paths. With
+their digests and services checked, the manager factors pass. The schema and
+boot checks also pass. Four allowed failures remain for hardware, CPU
+registration, CPU and GPU association and loaded weights.
+
+The December Qwen 2.5 capture includes GPU evidence. Its signature, claims,
+client nonce and NRAS checks pass. GPU location remains unverified. Compare
+gateway identities only within the same key epoch. The November captures
+have no GPU payload. The payload check fails and the dependent checks skip.
+
 See [architecture](../../../README_ADVANCED.md), [transport and report caching](../../transport/README.md),
 [retries](../../transport/retries.md), [redirects](../../transport/redirects.md),
 [transport tests](../../transport/testing.md) and [sensitive data](../../sensitive_data.md).

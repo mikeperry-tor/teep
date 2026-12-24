@@ -26,7 +26,13 @@ import (
 // prefix, which the bare "venice" (dstack) fixture lookup excludes — SEE:
 // findFixtureDir.
 func TestVerifyRun_VeniceACI_Fixture(t *testing.T) {
-	env := loadFixture(t, "venice_aci")
+	for _, name := range []string{"venice_aci", "venice_aci_2"} {
+		t.Run(name, func(t *testing.T) { testHistoricalVeniceACI(t, name) })
+	}
+}
+func testHistoricalVeniceACI(t *testing.T, name string) {
+	t.Helper()
+	env := loadFixture(t, name)
 	baseURL := extractBaseURL(t, env.entries)
 	t.Logf("base URL: %s", baseURL)
 
@@ -72,9 +78,12 @@ func TestVerifyRun_VeniceACI_Fixture(t *testing.T) {
 		"gateway_compose_binding",
 		"gateway_event_log_integrity",
 	})
-	// Since 2026-11-12 the Venice ACI/1 response carries no GPU evidence:
-	// the GPU factors skip, and the Venice list allows them to fail.
-	for _, name := range []string{"nvidia_signature", "nvidia_nonce_client_bound"} {
+	// The November capture has no GPU evidence.
+	// The payload check fails and dependent checks skip.
+	if f := findFactor(t, report, "nvidia_payload_present"); f.Status != attestation.Fail || f.Enforced {
+		t.Error("missing allowed payload failure")
+	}
+	for _, name := range []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound", "nvidia_nras_verified"} {
 		if f := findFactor(t, report, name); f.Status != attestation.Skip || f.Enforced {
 			t.Errorf("%s: status=%s enforced=%v, want an allowed Skip without GPU evidence", name, f.Status, f.Enforced)
 		}
@@ -106,44 +115,14 @@ func TestVerifyRun_VeniceACI_Fixture(t *testing.T) {
 	}
 }
 
-// TestVeniceACI_GatewayIdentityAcrossModels compares every captured ACI/1
-// fixture pairwise: models with different upstream vendors must present the
-// same gateway identity (keyset digest, signing key, downstream TLS pin);
-// relayed GPU evidence, when a response carries it, differs. This is the
-// observable proof
-// that ACI/1 attests one shared gateway rather than per-model backends —
-// the basis for reporting it in the gateway tier.
+// Compare only the two historical models from the same key epoch.
 func TestVeniceACI_GatewayIdentityAcrossModels(t *testing.T) {
 	raws := loadAllACIRaws(t)
-	if len(raws) < 2 {
-		t.Skipf("need at least 2 venice_aci fixtures for the cross-model comparison, have %d", len(raws))
-	}
-	first := raws[0]
-	for _, other := range raws[1:] {
-		if first.raw.ACIWorkloadKeysetDigest != other.raw.ACIWorkloadKeysetDigest {
-			t.Errorf("workload_keyset_digest differs between %s and %s — gateway identity not shared",
-				first.model, other.model)
-		}
-		if first.raw.SigningKey != other.raw.SigningKey {
-			t.Errorf("signing key differs between %s and %s", first.model, other.model)
-		}
-		if first.raw.ACIDownstreamTLSDomain != other.raw.ACIDownstreamTLSDomain ||
-			first.raw.ACIDownstreamTLSSPKI != other.raw.ACIDownstreamTLSSPKI {
-			t.Errorf("downstream TLS binding differs between %s and %s", first.model, other.model)
-		}
-		if first.raw.GatewayAppCompose != other.raw.GatewayAppCompose {
-			t.Errorf("gateway app_compose differs between %s and %s", first.model, other.model)
-		}
-		if first.raw.NvidiaPayload != "" && first.raw.NvidiaPayload == other.raw.NvidiaPayload {
-			t.Errorf("relayed GPU evidence is identical between %s and %s — expected per-backend GPUs",
-				first.model, other.model)
-		}
-	}
+	compareVeniceGateway(t, raws[0].raw, raws[1].raw, 1796530946)
 }
 
 type aciFixtureRaw struct {
-	model string
-	raw   *attestation.RawAttestation
+	raw *attestation.RawAttestation
 }
 
 // loadAllACIRaws parses the attestation response body of the two current
@@ -166,7 +145,7 @@ func loadAllACIRaws(t *testing.T) []aciFixtureRaw {
 		if raw.BackendFormat != attestation.FormatACI1 {
 			t.Fatalf("%s parsed as %q, want aci/1", name, raw.BackendFormat)
 		}
-		raws = append(raws, aciFixtureRaw{model: raw.Model, raw: raw})
+		raws = append(raws, aciFixtureRaw{raw: raw})
 	}
 	return raws
 }
