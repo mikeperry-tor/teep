@@ -1,237 +1,815 @@
-# Plan: Venice Provider Upgrade, ACI/1 Hardening, and Authorization Store Migration
+# Venice provider upgrade and ACI/1 verification plan
 
-- **Status:** Design review complete (ready to start Phase 1)
-- **Plan path:** `docs/plans/venice_upgrade.md`
-- **Working branch:** `venice_upgrade_plan`
-- **Starting baseline SHA:** `ab16b235849994c5d8be0db4a012a6c817a70060` (`main`, including PR #288 and PR #271)
-- **Workflow references:** [AGENTS.md](../../AGENTS.md), [docs/workflows/planning.md](../workflows/planning.md), [docs/workflows/review.md](../workflows/review.md)
-- **User intent and scope:** Upgrade `teep`'s Venice (`venice`) provider support to match Venice's live `dstack` and `aci/1` deployments, close open Venice- and ACI/1-related bugs in isolated commits, migrate Venice onto `teep`'s `authorizationStore` for long-lived authorization reuse and bounded `429` handling, prepare E2EE v2.1 and canonical ACI/1 support for Venice's upcoming rollout, and publish a complete Venice provider reference document.
-- **Preserved security invariants:** Fail closed on every enforced validation failure; never downgrade E2EE to plaintext or accept unauthenticated encryption keys; never select E2EE v2.1 from unquoted `service_capabilities` or fall back silently to v2; never route a TLS-binding provider over an unpinned client when its transport identity is missing; never accept an unverified gateway image, mismatched KMS root/app-ID pair, or unverified Rekor entry; never admit an unbound plaintext route (`e2ee = false` without TLS-SPKI binding) into `authorizationStore`; preserve TLS 1.3, system WebPKI, and Certificate Transparency validation on every outbound request; never bypass `allow_fail` rules (moving any factor from allowed to enforced remains a separate PR with live fleet evidence per [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail)).
-- **Owning documentation (updated alongside each phase that changes behavior):** `docs/providers/venice/venice_support.md` (new, created in Phase 1 and updated in each subsequent phase), [docs/attestation_gaps/aci_gateway.md](../attestation_gaps/aci_gateway.md), [docs/api_support.md](../api_support.md), [docs/transport/README.md](../transport/README.md), [docs/transport/retries.md](../transport/retries.md), [docs/transport/testing.md](../transport/testing.md), [docs/measurement_allowlists.md](../measurement_allowlists.md), [README.md](../../README.md), and [README_ADVANCED.md](../../README_ADVANCED.md).
-- **Cross-plan conflict check:**
-  - [docs/plans/phalacloud-tinfoil-support.md](phalacloud-tinfoil-support.md) touches dynamic per-request encryptor selection in `internal/proxy/` and `internal/verify/`. Reconcile Phase 4's per-format encryptor selection with that plan before editing shared provider interfaces.
-  - [docs/plans/supply_chain_caching.md](supply_chain_caching.md) touches `internal/attestation/` (`rekor.go`, `report.go`, `compose_manager.go`, `gateway_template.go`). Reconcile Phases 2–3 against any landed supply-chain caching changes before starting.
-  - [docs/plans/tinfoil_endpoints.md](tinfoil_endpoints.md) and [docs/plans/mapleai_support.md](mapleai_support.md) touch `internal/proxy/` and provider registration; no direct conflict with Venice-specific files, but rebase on `main` after PR #263 merges.
+- **Status** — Venice compatibility service and explicit [sealed routes](../providers/venice/venice_support.md#sealed-chat-through-near) are implemented. [Default text chat](venice_2026-12-25/README.md) has redacted evidence. The [sealed tool comparison](venice_2026-12-26/README.md#sealed-tool-delivery) observed calls on four routes. It remains independently unverified. NEAR Cloud and Venice v4 now retain [every GLM report](../providers/near/near_attestation.md#nearcloud-model-instances), including repeated VM IDs. Canonical Venice forwarding remains unconfirmed. Multipart selection and rewriting share one [form parser](../../internal/proxy/proxy.go). Keep the plan active for [validation and user review](#open-findings-and-next-action).
+- **Scope** — Verify Venice dstack and ACI/1 evidence, correct shared verification defects, reuse authorizations safely and document the provider. Investigate sealed chat with NEAR. Reuse canonical ACI support when Venice supplies the required evidence. Enable a Venice route only after the relay demonstrates support.
+- **Branch and plan** — `venice_update`, `docs/plans/venice_upgrade.md`. Compare with `8c95fb7f9995707d7f08d8fbe47df1ad78ee4a19`. The original plan (`869c20ec`, [PR 293](https://github.com/13rac1/teep/pull/293)) started at `ab16b235849994c5d8be0db4a012a6c817a70060`. Subsequent merges and rule changes supersede the review at `669746e8`.
+- **Invariants** — Resolve one immutable route. Authenticate evidence with a client nonce and bind the encryption key to that evidence. Block enforced failures before sending user data.
+
+  Preserve explicit `allow_fail` findings. Never downgrade format or encryption, trust a provider verdict, or send outside the authorized model, key epoch or transport scope. Use `tlsct` for outbound HTTP, enforce TLS 1.3, WebPKI and CT for inference, and require attested SPKI wherever configured.
+
+  Reject redirects. Publish and invalidate only the matching authorization generation.
+- **Ownership** — Create `docs/providers/venice/venice_support.md` under the [provider guide](../providers/README.md). Link to [API support](../api_support.md), [transport](../transport/README.md), [retries](../transport/retries.md), [redirects](../transport/redirects.md), [testing](../transport/testing.md), [measurement policy](../measurement_allowlists.md), the applicable [gap reports](#attestation-gaps-in-each-phase) and [sensitive data](../sensitive_data.md). Keep setup in [README](../../README.md) and architecture in [README_ADVANCED](../../README_ADVANCED.md).
+- **Authorization** — The user authorized Venice live tests and Phala and NEAR comparisons for this investigation. The user also authorized Tinfoil live integration and reports. The [route comparison](venice_2026-12-24/README.md#route-comparison) used the Venice key for catalog and attestation GETs only. Standalone checks used default enforcement. Live integration also exercised explicit TLS-only controls. The original survey used only attestation GETs for the other eight models. The protocol comparison used catalog and attestation requests only. Phase 2a.1 includes fresh captures and evidence-backed supply-chain policy updates. The separate canonical test procedure requires explicit configuration. This plan grants no permission for live API-key tests, dependency changes, factor promotions, publication or shared history changes.
 
 ## Agent handoff protocol
 
-An incoming agent must be able to resume this plan from Git and this file alone:
+1. Reconcile the checkout before editing.
 
-1. **Reconcile checkout with this plan (read-only first):**
    ```sh
-   git status
-   git branch --show-current
-   git log --oneline ab16b235849994c5d8be0db4a012a6c817a70060..HEAD
+   git status --short --branch
+   git log --oneline 8c95fb7f..HEAD
+   git diff --stat 8c95fb7f..HEAD
    ```
-2. **Skip completed work:** Skip any row in `### Execution checkpoints` marked `Done` whose recorded commit SHA and validation/review evidence match the checkout. Reopen any row invalidated by later changes or rebases.
-3. **Validation commands:**
-   - Before every code commit: `make check`.
-   - Focused tests while iterating:
-     ```sh
-     go test -race ./internal/provider/venice/... ./internal/provider/aci/... ./internal/provider/nearparse/... ./internal/attestation/... ./internal/e2ee/... ./internal/proxy/... ./internal/verify/...
-     ```
-   - Replay integration tests (no API key required):
-     ```sh
-     go test -race ./internal/integration/... -run 'Test.*Venice|Test.*ACI|Test.*Gateway'
-     ```
-   - Full integration and reports (requires `VENICE_API_KEY` from `.env`, plus `TEEP_LIVE_TESTS=1` for live tests):
-     `make integration` and `make reports`.
-   - Documentation and cleanup verification: `git diff --check`.
-4. **In-place progress discipline:** Update rows in `### Execution checkpoints` in place (`Pending`, `In progress`, `Blocked`, `Done`). Prune resolved items from `#### Open findings and next action`. Follow [docs/workflows/planning.md](../workflows/planning.md) and [docs/workflows/review.md](../workflows/review.md) for per-commit reviews, unsquashed `--fixup` tracking until each integration boundary, broad review scope, and completed-plan cleanup.
+
+2. Skip only verified `Done` rows whose commits, checks and reviews still match. Reopen invalidated rows. Update the table in place per [planning](../workflows/planning.md). Follow [AGENTS.md](../../AGENTS.md), [commit rules](../../CONTRIBUTING.md) and [independent review](../workflows/review.md).
+3. Give each independent fix its own commit with a regression test that fails before the fix and the owning documentation. Test permitted and refused behavior through production verification.
+
+   Assert no forbidden upstream traffic, publication or eviction. Exercise concurrent callers under `-race`. Run `make check` before each code commit.
+
+   Apply the [gap review](#attestation-gaps-in-each-phase) before marking any implementation step done or pausing it. Check local links and `git diff --check` for documentation. Review every exact commit independently and track fixes with `git commit --fixup=<introducing-SHA>` until the boundary.
+4. Run focused tests without live credentials. Confirm each filter ran the intended tests without skips.
+
+   ```sh
+   go test -short -race ./internal/config/... ./internal/provider/... ./internal/attestation/... ./internal/e2ee/... ./internal/proxy/... ./internal/verify/...
+   go test -count=1 -v -race ./internal/integration/... -run 'Test.*Venice|Test.*ACI|Test.*Gateway|Test.*PhalaCloud'
+   ```
+
+5. Use live commands only within explicit authorization. Export only the required credentials in the test environment.
+
+   Use `VENICE_API_KEY` for the Phase 1 commands. At runtime boundaries run `make integration` and at completion `make reports` when authorized and configured for all targeted providers. Set `TEEP_LIVE_TESTS=1` only for authorized live tests.
+
+   Both targets include other providers. `make integration` can load `.env` via `TEEP_TESTS_LOAD_DOTENV=1`. Use an isolated test environment. Require 1v before counting Venice integration or report targets as positive evidence. Record unavailable checks as missing coverage.
 
 ### Execution checkpoints
 
 | Phase or item | Target | Commit or ref | Validation | Review | Status |
 | --- | --- | --- | --- | --- | --- |
-| Pre-implementation design review | Plan accuracy, scope, PR dependencies, and phase boundaries | `669746e8` | `git diff --check` | Round 1–2 and PR #293 recheck clean | Done |
-| Phase 1 | Venice live schema parity, `compose_manager_*` on Venice `near-ai` dstack, and measurement/fixture refresh | — | `make check`, Venice replay tests | Pending | Pending |
-| Phase 2 | ACI/1 gateway hardening and shared fixes (#275, #276, #277, #155, #278, bounded `429`/`Retry-After`, generic E2EE v2.1 — isolated commits) | — | `make check` | Pending | Pending |
-| Phase 3 | ACI gateway compose rule fixes and `GatewaySources` integration tests (#281, #282, #284, #285, #286, #287 — one commit per issue) | — | `make check` | Pending | Pending |
-| Intermediate Integration Boundary 1 | Phases 1–3 (`git diff <base>..HEAD`) + full fixup set | — | `make check`, `make integration` | Pending | Pending |
-| Planned pause: PR #263 rebase | Rebase on `main` after #263 merges; confirm Venice meeting outcomes | — | `make check` | N/A | Pending |
-| Phase 4 | Key-bound `AuthorizationScope` for `authorizationStore`, per-format encryptor dispatch, and Venice key-rejection contract (3 isolated commits) | — | `make check` | Pending | Pending |
-| Phase 5 | Canonical ACI/1 Venice support (sessions, `aci_session_ids`, E2EE v2.1, receipts) + final `docs/providers/venice/venice_support.md` pass | — | `make check`, `make integration` | Pending | Pending |
-| Final Integration Boundary | Phases 4–5 and net combined diff (`git diff <base>..HEAD`) + full fixup set | — | `make check`, `make integration`, `make reports` | Pending | Pending |
-| Completed-plan cleanup & final plan-free review | Verify owning docs, delete `docs/plans/venice_upgrade.md`, review `git diff <base>..HEAD` | — | `git diff --check` | Pending | Pending |
+| 0 | Reconcile design and evidence | Base `8c95fb7f`, [samples](venice_2026-12-24/README.md), [protocols](venice_2026-12-24/protocols.json) and [routes](venice_2026-12-24/routes.json) | Two exact replays, eight survey samples, three protocol observations and 16 route checks plus catalog. Prior race runs passed 15 replay, 4 policy or report and 22 format or Venice tests. Pinned Qwen digest, links and diff checked. No multi-provider live runs | Independent design, evidence and combined reviews passed on the original series | Done |
+| 1g | Reconcile existing evidence with gap reports | `8d23f4e7`, `815d3565` | Six dstack and sixteen compatibility failures, deployment revisions, sources and links | Independent review and correction of historical claims | Done |
+| 1t | Prevent implicit replay and close probe clients | `32aaacfd`, `1cb64696` | Consumed HTTP/2 refusals, sibling stream, capture and cleanup | Reviewed | Done |
+| 1p | Replay defaults and standalone probe order | `2a6cf8dd`, `5725ab38`, `c6710225`, `506540cf` | Default and explicit opt-out, concurrent formats, TLS send counts and replay isolation | Reviewed | Done |
+| 1s | Signer and compose coverage | `3d9a1484`, `0db7f8cf`, `8661eedd`, `defb41d3`, `387fe5ae` | Registry index, malformed compose files, fuzzing, mixed gateway policies, repository uniqueness, policy modes and missing host evidence | Reviewed | Done |
+| 1a | Route selection, OHTTP and manager checks | `66aa613e`, `6bd23450`, `d1e112c8` | Default and replacement routes, format conflicts, unsupported aliases and manager refusal | Reviewed | Done |
+| 1q, 1b | ACI quote echoes and optional evidence | `406345db`, `c4f92c1b` | Conflicting, null, missing and malformed claims | Reviewed | Done |
+| 1c | Reproduce dstack boot measurements | `10661ff4` | Non-development NVIDIA 0.5.15 MRTD, RTMR1 and RTMR2 match the five samples. RTMR0 policy unchanged | Reviewed | Done |
+| 1v | Protect test output and require complete encrypted responses on selected routes | `c3a488fe`, `d64e047d`, `e11db5fc` | Both routes passed five core checks. GLM returned no calls. Qwen returned HTTP 400 in all three tool cases | Reviewed | Blocked |
+| 1d | December replay and guide | `c99a0283`, `2370e4fe` | Missing, present and malformed GPU evidence, identity by epoch and GLM action sources. Both captures matched at that revision | Reviewed | Done |
+| 2c | Gateway TDX collateral and revocation | `03e59e73` | Currency, revocation and offline behavior | Reviewed | Done |
+| 2a | Gateway recognition and image policy | `674d2949` | Both Phala Cloud captures expose both unlisted images. Keep unapproved entries visible | Reviewed | In progress |
+| 2l | Receipt diagnostics and TLS trust failures | `5c05445a`, `cb7a9df2`, `e324025f` | Identifier redaction, error classification, pin mismatch and generation replacement | Reviewed | Done |
+| 2r | Receipt forwarding, serving attempt and transformation | `4b1d505a`, `70cc9ec4`, `b8dbd7c9`, `a5d33a50` | Signed Phala Cloud fixture, proxy and standalone TLS tests, replay, enforcement and `make check` passed | Reviewed | Done |
+| 2d | Admission, probe eligibility and response checks | `e85b1e8a`, `1ec85449`, `5cd4a9e4`, `739cf97a`, `795fb9aa`, `3a82623b` | Both Phala Cloud samples require v2.1 for encrypted sends. Tested independent receipt and transformation results, cancellation, failure after success, eviction and concurrent model counters. Empty Chutes streams cannot confirm encryption | Reviewed | Done |
+| 2e | ACI v2.1 and v2 free text | `d2cd0b31`, `88b13c87`, `0b69af20`, `cfacc9ea`, `059c2436`, `8c748d72`, `5932bca4`, `2fc68d45`, `b3d75a58`, `3525b655`, `865cd7e6` | Published vectors, controlled TLS, both Phala Cloud replays and retry refusal passed. [Standard gateway comparison](venice_2026-12-25/README.md#phala-cloud-v21) | Reviewed mixed errors, concurrent throughput and receipt timing | In progress |
+| 2b | Checkpoint, signer and entry selection | `6a2a0d90` | All nine captured bundles preserve distinct indexes. Six original envelopes and authenticated shard order remain unavailable | Checkpoint and signer design reviewed. Position check reviewed separately | Blocked |
+| 3 | Gateway OS, ancestry and publication | `5de4acb9`, `1b4c2f32`, `e4ed0b1f`, `9d3dd9f6`, `2370e4fe` | MRSEAM, four public reverse comparisons, TLS concurrency, cancellation and expiry | Reviewed | Blocked |
+| Intermediate boundary | Phases 1–3 and all fixes | `b926963f`, `43d07792`, `7f768506`, `de78f3f4`, `13f60d4d`, `e562083d`, `5b7683f9`, `8734474f`, `f65472ba`, `7fe8860e`, `a412a456`, `a7647b0a` | See the [live results](venice_2026-12-24/README.md#live-chat-results) and findings below | Independent reviews before and after the local squash found no outstanding material issues. Tree comparison and `make check` passed before the later gateway help correction. See the [intermediate summary](#intermediate-review-summary) | Done |
+| Focused corrections | Resolve the third review findings | `603d5342`, `cb2bd13a`, `45eaff38`, `0d4c2279`, `c933a170`, `805c8f11` | Alias, choice identity, authentication failure and blocked write tests passed | Reviewed through `a6bef9f7`. The original four findings are resolved | Done |
+| Chutes stream completion | Check outer events and decrypted lines before completion | `6481869f`, `a6bef9f7`, `c281b235`, `e094a3ee` | Framing and marker observation tests passed | Both callers and the probe guide reviewed | Done |
+| Address descriptions | Match the shared verifier | `057fb2df`, `30ced2aa` | Source, links and whitespace checked | Reviewed | Done |
+| Downstream delivery | Retain failed writes and flushes in both paths | `8c02da13` | 90 focused race tests and three offline tests passed | Shared writer and authorization outcomes reviewed | Done |
+| Receipt polling | Check delivery before selecting stream receipt retries | `cac5f771` | Signed fourth receipt GET and full `make check` passed | Failed request, retained generation, no replay | Done |
+| ACI assessment | Distinguish repository recognition, per-object authentication and receipt coverage | `defb41d3`, `31f74b53` | Source, links and whitespace checked | Reviewed | Done |
+| Rejection and response checks | Reject ambiguous media types and EHBP response nonces | `65d20daa`, `e422d1cb` | Regression tests and `make check` passed | Reviewed | Done |
+| 4a | Separate permission to retry from invalidation | `7db7636c` | Dial failures, encrypted refusals and replacement generations | Reviewed | Done |
+| 4b | Admit verified keys and reuse them for encrypted chat and Explore | `c48d1ae3`, `729ad3ff` | Concurrent authorization, expiry, origin and forward proxy failures | Reviewed | Done |
+| Dashboard | Identify the affected authority and shared router during cooldown | `6bdf181b` | Independent scopes and shared lookup | Reviewed | Done |
+| 4b | Use the configured authority and shared request preparation in standalone verification | `0f2ab1b7` | `make check`, 13 focused race tests and 19 offline integration tests passed. On 25 December 2026 both report models passed standalone verification, encrypted streaming and buffered chat with report checks. | Reviewed. Treat these live observations as unverified until redacted captures are added at the final integration boundary. | Done |
+| Native NEAR v4 | Explicit sealed chat selection | [Implementation](../../internal/e2ee/near_v4.go) | [Qwen3 VL](venice_2026-12-25/README.md#native-near-cloud-v4), published vectors and failure checks | Preserve v3 defaults and native TLS checks | Done |
+| Shared NEAR v4 | Compare the reference protocol and route evidence | `42bcf864`, [comparison](#shared-near-v4-investigation) | Common vectors and [route checks](venice_2026-12-25/README.md#additional-venice-v4-routes) | Verify every [GLM report](venice_2026-12-26/README.md) even when IDs repeat. Sealed routes report local builds as allowed failures by default | Four live probes observed, independent confirmation pending |
+| 4c | Honor one valid 30–60 second delay within the failed scope | `4fad1de9` | Four focused race tests, 19 offline integration tests and `make check` passed | Reviewed with local TLS responses | Done |
+| Local verification failures | Exclude local capacity failures and canceled verification from both caches | `d26abf6a` | Regression tests failed before the fix and passed after it. Immediate retry and shared failure checks passed | Reviewed | Done |
+| Explore | Check report cooldowns and preserve the first active entry | `208a1dbb` | Overlapping requests reproduced the failure. Five focused race tests, 19 offline integration tests and `make check` passed | Reviewed | Done |
+| 5 | Assess compatibility key pins for v2.1 | [Key comparison](#compatibility-key-pins) | December replay, concurrent formats and canonical selection passed under `-race` | The captured keyset lacks a canonical binding. The public comparison remains a separate observation | Done |
+| 5 | Report keyset binding separately and assess [independent pins](#independent-operator-pins) | `b9a326ef` | `make check`, 24 focused race tests and 19 offline tests passed. Both live Venice probes and four encrypted chat checks passed on 25 December 2026 | The original runs remain unverified. See 5c for independent captures | Done |
+| 5a | Report compatibility session and response gaps | `cd7287bc`, `caa8eb89` | Default encrypted service and zero sends for each enforced requirement. December replay yields 4 and 21 allowed failures | Reviewed | Done |
+| Shared probes | Evaluate policy before standalone inference | `eedcd4c9`, `5216ca80` | Local TLS tests reproduced early sends on NanoGPT and Chutes and confirmed zero under strict policy after the fix. Seven focused tests and 20 offline integrations passed | Reviewed with the compatibility custody correction | Done |
+| 5b | Compare fresh public gateway statements | `30949d6c`, [comparison](#public-gateway-comparison) | Signed public samples passed both layout comparisons under the race detector | Reviewed. No inference or authorization | Done |
+| 5c | Verify both default text routes | `5216ca80`, `a86a9aa4` | Both [redacted captures](venice_2026-12-25/README.md#standalone-verification) replay exactly. Ten core chat and report checks and 31 offline tests passed. The GLM command skipped three tool cases. The Qwen command failed all three with HTTP 400 | Reviewed signed evidence, privacy, exchange counters and coverage limits. Tool cases remain open under 1v | Done |
+| 5d | Demonstrate missing bindings | [Venice guide](../providers/venice/venice_support.md#demonstrate-the-verification-gaps), `caa8eb89` | Default verification and replay show the distinct findings | Reviewed | Done |
+| Report descriptions | Describe Intel PCS and Rekor results | `5a5cd74d`, `03e59e73`, `3337ba32`, `9fe42226` | Regression tests failed before the changes and passed afterward. Each code commit passed `make check` | Independent review confirmed the shared coverage correction below | Done |
+| Shared Rekor coverage | Report direct matches, index coverage and failed lookups | `86e0caa3` | Six tests reproduced false claims. All 29 focused tests, 21 offline integrations and `make check` passed. Both [production client replays](venice_2026-12-24/README.md#production-client-checks) confirmed the new descriptions | Independent review checked the shared inventory, both callers, lookup errors and [coverage reference](../../README_ADVANCED.md#supply-chain-evidence-and-policy) | Done |
+| Rekor diagnostics | Omit upstream HTTP error bodies from search and entry failures | `0368756b` | Both TLS tests exposed the body before the fix. All 31 focused tests, 21 offline integrations and `make check` passed | Independent review confirmed both callers omit error bodies and retain the lookup policy | Done |
+| Compatibility custody | Apply the same policy before standalone probes and proxy encryption | `e4864309` | The unlisted identity test reproduced the refused probe before the fix. The explicit exception permitted one encrypted probe. Default policy and invalid keysets permitted none. All 58 focused tests, 19 offline integration tests and `make check` passed | Independent review confirmed compatibility behavior and identified the wider canonical v2 override. The gap report describes the distinction | Implemented |
+| Rekor search validation | Reject malformed identifier arrays before using any result | `64c953ea` | The regression reproduced false coverage. All 81 focused tests, 21 offline integrations and `make check` passed | Independent review checked the pinned [search schema](https://github.com/sigstore/rekor/blob/v1.5.2/openapi.yaml#L49-L57), decoder and both callers | Done |
+| Shared factor help | Describe nonce echoes, platform checks, manager applicability and gateway bindings | `05aeb37a` | Tests reproduced the incorrect descriptions. All 32 focused tests and `make check` passed | Independent review checked the [CLI](../../cmd/teep/help.go) and [factor reference](../../README_ADVANCED.md#verification-factor-reference) against the verifiers and defaults. NEAR Cloud checks separate echoes of one nonce | Done |
+| Shared HTTP diagnostics | Omit HTTP error bodies for NRAS, JWKS and Proof of Cloud and omit per-GPU error text | `5c4c9cfa` | TLS and per-GPU tests reproduced the disclosure. All 134 focused tests, 21 offline integrations and `make check` passed | Independent review checked [response handling](../../internal/attestation/http_response.go), key refresh, both registry stages and factor details. Explicit capture remains separate | Done |
+| CT diagnostics | Omit log list HTTP error text | `737856a2` | The TLS test reproduced disclosure. All 20 focused tests and `make check` passed | Reviewed the returned error and outer log | Done |
+| CPU and GPU help | Explain the binding requirement and shared nonce limits | `5ba957d4` | Both regressions failed before the fix. All 33 focused tests and `make check` passed | Reviewed the verifier, both callers and the [binding assessment](../attestation_gaps/gpu_cpu_binding.md) | Done |
+| Final boundary | Phases 4–5 and all fixes | `2d22b041..5ba957d4` | Eight offline fixture checks passed. Tinfoil Direct lacks a fixture. Tree comparison, `make check` and 21 offline integrations passed after consolidation | Independent reviews covered recurring defects, gap reports, December evidence, custody, receipts and the two additional corrections. The final review checked commit placement and sampled integration paths. It did not rebuild every commit | Done |
+| Standalone ACI expiry | Reject missing and expired keysets before each [TLS probe attempt](../../internal/verify/tls_inference.go) | `495f239f` | Five cases reproduced invalid attempts. All 30 focused tests and `make check` passed | Reviewed both suites, session refusal, dial failure and the [custody exception](../attestation_gaps/aci_gateway.md#aci-encryption-suites) | Done |
+| Tinfoil diagnostics | Use the [shared reader](../../internal/attestation/http_response.go) for [Sigstore requests](../providers/tinfoil/tinfoil_support.md#supply-chain-verification-sigstore) | `27da07d1` | All three TLS cases reproduced disclosure. All 95 focused tests and `make check` passed | Reviewed the error, warning and both affected report factors | Done |
+| Portable caching | Distinguish encrypted Venice from the explicit E2EE opt-out in the [cache plan](supply_chain_caching.md#venice-portable-cache-prerequisites) | `0f1a045a` | Links and whitespace checked | Portable reuse remains deferred | Done |
+| GLM protocol comparison | Compare response formats and NEAR parser requirements | `1eee7a46` | Six [public responses](venice_2026-12-25/README.md#glm-protocol-comparison). Five complete batches exceeded the parser limit. Each model array lacked TLS fingerprints | No sealed exchange or authorization. Keep NEAR v4 under investigation | Done |
+| Explore refusals | Separate local attestation refusals from HTTP errors on both inference paths | `9f5dfcb4` | Regression tests reproduced error disclosure, false reports and malformed HTTP 200 results. All 36 focused race tests passed | Independent review checked both paths, final attempt reporting, nullable content and the [Venice guide](../providers/venice/venice_support.md#discovery-and-verification). The local squash preserved the reviewed tree | Done |
+| Combined review | Net diff, prior findings and user review | `8c95fb7f..9f5dfcb4` | `make check` and 24 offline integrations passed. Two Tinfoil Direct tests skipped because the fixture is missing. The 5c live checks predate the Explore correction | Independent review of the combined changes and recurring defects identified the Explore issue. Review of the correction and its interactions found no remaining material findings. User review remains pending | In progress |
+| NEAR batches | Separate aggregate and individual bounds and compare hexadecimal instance IDs consistently | `0fd22fe2`, `1e3f43d1` | Both regressions reproduced. `make check` and ten focused offline checks passed | Independent review checked the limits, selected replicas and case handling | Done |
+| Provider comparison | [Tool delivery](venice_2026-12-26/README.md#sealed-tool-delivery), Phala suites and NEAR v4 bindings | `2402058b`, `d174b6a8`, `e72c978d` | The four explicit routes delivered calls under some conditions. The two DeepSeek routes passed all four cases. Qwen3.8 failed both text modes on repeat | Keep the observations separate from authenticated deployment evidence | In progress |
+| Route selection and tool tests | Reject conflicting JSON and multipart model fields. Check complete calls across providers | `a711e82c`, `f7ec42b9`, `9cfdc5ba`, `30986b20` | The routing and choice regressions reproduced before the fixes. All 27 focused race tests, NEAR Direct audio and `make check` passed | Independent review checked one parser for both multipart operations, file markers before decoding, unique headers and routing parameters, and choice identity before tool assembly. Local consolidation preserved the reviewed tree | Done |
+| Final integration | [26 December validation](venice_2026-12-26/README.md#integration-and-reports) | `e72c978d` | 19 focused offline tests passed. The live integration and report targets failed. The multipart correction also passed a separate audio check | Preserve default enforcement and the missing coverage | In progress |
+| Cleanup | Owning documents, retained evidence, inbound links and plan removal | — | Evidence citations, links and diff | Plan-free review | Pending |
 
 #### Open findings and next action
 
-- Next action: Begin Phase 1 (Venice live schema parity, quote-bound `compose_manager_*` verification, and measurement/fixture refresh).
-- External dependency (Phase 5): Venice meeting postponed to next week; confirm Venice's timeline for forwarding E2EE v2.1 headers, canonical `/v1/aci/attestation`, `attested_sessions`, and end-user receipts before implementing Phase 5 (generic E2EE v2.1 in `internal/e2ee/` moved into Phase 2 and has no Venice dependency).
-- Open PR dependencies: Coordinate with PR #261 in Phase 2; wait for PR #263 before Phase 4.
+- **Next action.** Review the [26 December results](venice_2026-12-26/README.md#integration-and-reports) and decide which provider checks must pass for the compatibility release. Keep enforcement unchanged. The [multipart scanner](../../internal/proxy/proxy.go) checks field names and boundaries before selection and during rewriting. The [regressions](../../internal/proxy/route_selector_test.go) cover Unicode whitespace, ambiguous headers and the absence of route validation and attestation. The [completion reader](../../internal/proxy/venice_completion_test.go) checks choice identity before combining fragments or accepting a finish.
+- **Provider checks.** Confirm availability of Qwen3.8 sealed chat before repeating both modes. Review the [NEAR deployment gap](../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm) and the empty Phala session list separately. Keep the [cleanup](#final-integration-and-plan-removal) pending.
+- **User review.** Review the [compatibility scope](#current-acceptance) and [live evidence](venice_2026-12-25/README.md) before cleanup. The [Explore correction](../../internal/proxy/explore.go) uses the [request observer](../../internal/proxy/proxy.go) for local refusals. The [TLS tests](../../internal/proxy/explore_internal_test.go) cover false reports, upstream errors and invalid chat replies.
+- **Validation and review.** Independent reviewers approved the CT diagnostics and the CPU and GPU binding help. The [local squash](../workflows/review.md#local-branch-squashing-and-post-squash-review) folded 14 fixes into unpublished history and preserved 111 logical commits after `10661ff4`. The [25 December checks](venice_2026-12-25/README.md) cover Phase 5c text interoperability. The [26 December checks](venice_2026-12-26/README.md#integration-and-reports) include Tinfoil. The original NEAR Cloud check stopped on repeated GLM instance IDs. [Separate GLM checks](venice_2026-12-26/README.md#glm-verification-with-repeated-vm-ids) passed on NEAR Cloud v3. Encrypted delivery failed on both v4 routes. Phala supplied no sessions for the report model. Keep the session requirement. Chutes and NanoGPT lack credentials. During [cleanup](#final-integration-and-plan-removal), preserve separate work on tool coverage, other deployments, shared NEAR v4 evidence, Rekor authentication and gateway release policy. Do not mark these checks as passed.
+- **Shared protocol decisions.** Keep all reports from [multiple proxies on one CVM](../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm). Check other deployments independently. [Native Qwen v4 tool checks](venice_2026-12-25/README.md#native-qwen-tool-choice) returned HTTP 400 except with `none`. The cause and relay receipts remain unconfirmed. The [live results](venice_2026-12-25/README.md#native-near-cloud-v4) remain independently unverified pending versioned capture at the final integration checkpoint.
+- **Canonical v2 custody policy.** Decide separately whether [canonical v2](../attestation_gaps/aci_gateway.md#aci-encryption-suites) should restrict an explicit custody exception to an unlisted identity. Test a keyset with more than 365 days remaining under both policies before changing [suite validation](../../internal/attestation/report.go). Track [canonical Venice deployment](https://github.com/13rac1/teep/issues/160) separately.
+- **Separate offline CT decision.** The [CLI](../../cmd/teep/main.go) specifies that `serve --offline` skips Certificate Transparency. Both the [pooled client](../../internal/proxy/proxy.go) and [pinned client](../../internal/proxy/pinned_upstream.go) disable CT in that mode. The [transport contract](../transport/README.md) requires CT for every inference handshake. Decide how to obtain the log list offline or when to refuse inference before changing either client. The Venice migration preserves this behavior.
+- Replay of both [24 December production client reports](venice_2026-12-24/README.md#production-client-checks) passes all enforced checks. Exact comparison for those older captures fails because the archived reports omit `aci_x25519_derivation` and `aci_keyset_binding` and mark the four compatibility session and response factors inapplicable. The current GLM report also describes matching Fulcio certificate claims. Public comparisons cover short, long and divergent histories. Confirm the trusted release policy separately.
+- For the default protocol, the [25 December chat results](venice_2026-12-25/README.md#proxy-chat) record ten successful core checks across GLM and Qwen. GLM returned no tool calls. Qwen returned HTTP 400. Require a completed tool call before claiming coverage. The [unverified controlled comparison](venice_2026-12-25/README.md#tool-and-provider-comparison) found no tool field in the encrypted GLM stream before relay. The [catalog flags](venice_2026-12-24/tool-capabilities.json) cannot establish why a request failed.
+- The [Venice guide](../providers/venice/venice_support.md) links the shared dstack, manager, image, gateway, GPU location and model weight assessments. The December replays show four allowed GLM failures with the supplemental sources and 21 allowed ACI failures. Without those sources the enforced manager check blocks GLM. GPU signatures still do not prove location. No separate Venice assessment is necessary for these samples.
+- ACI/1 gateway evidence alone fails all four host provenance checks. Startup rejects duplicate repository policies after case and whitespace normalization. For 2a.1 obtain authorized Phala Cloud and NanoGPT comparisons and independent release and signer evidence before expanding shared approvals.
+- The [signed Phala Cloud receipt](../../internal/provider/aci/testdata/receipt.json) passes the mandatory checks. Its final hash differs from the request with only the pin removed. Phala Cloud allows the failed `aci_request_transformation_verified` factor. Keep the [gap](../attestation_gaps/aci_gateway.md#changes-to-the-forwarded-request) open. Require one verified attempt and exact upstream model equality. No other mapping is trusted. The [live v2.1 receipts](venice_2026-12-25/README.md#phala-cloud-v21) also failed the transformation check. Repeat the checks with a trusted Venice mapping before canonical Venice deployment.
+- For #312 the first comparison can refuse after one request. Success takes two requests per new scope. Keep existing shared work and expiry rules. No workload evidence supports a new quota limit.
+- Phase 2b requires a trusted mapping between the global SET index and the local proof index. The [snapshot](venice_2026-12-24/public/rekor-log.json) does not authenticate shard order. An offline test that treated an unknown mapping as failed inclusion blocked the December GLM replay on `build_transparency_log` for `nearaidev/compose-manager-otelcol`. Establish the policy source and approver for the [signed update proposal](https://github.com/13rac1/teep/pull/190). Keep the factor enforced. Six envelopes remain incomplete. The production verifier still lacks the checks in #167, #164 and #277.
+- Phase 2e selects v2.1 on both Phala Cloud replays. Teep checks both KMS chains and records the allowed [derivation failure](../attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody). Controlled exchanges cover MACs, protected fields, retries and receipts in both paths. The earlier captures used v2. The [Phala comparison](venice_2026-12-25/README.md#phala-cloud-v21) records the new standard gateway results. Keep rapid and Venice forwarding separate.
 
----
+#### Intermediate review summary
 
-## Issues Closed and Open PR Dependencies
+The local history starts after the published tip `5725ab38`. The 87 commits through `09378b89` include the later gateway TCB help correction in `03e59e73`. Only the README, CLI help and its tests differ from the earlier checkpoint. The fixes in `1cb64696` and `506540cf` remain separate because their original targets are published. Review covered the standalone fixes, the combined changes and the resulting commits. The checks included the [single-choice contract](../api_support.md#encrypted-chat-choices), [invalidation before cleanup](../../internal/proxy/signing_key_publication_test.go), [delivery failures](../../internal/proxy/response_flush_test.go), [Chutes completion](../../internal/e2ee/relay_chutes_test.go) and [receipt polling after a failed flush](../../internal/proxy/authorized_phalacloud_test.go).
 
-### Open issues closed by this plan (one isolated commit per issue)
+Reviewers checked the Venice and Phala Cloud guides, API and transport contracts, measurement policy and [gap reports](#attestation-gaps-in-each-phase) against source and the December evidence. Sources included gateway `2b840d6c` and guest agent `cff41d01`. The [gateway assessment](../attestation_gaps/aci_gateway.md) distinguishes secp256k1 custody from X25519 derivation and stream delivery from verified receipts. The [survey](venice_2026-12-24/README.md#additional-dstack-checks) distinguishes the original manager checks from the GLM replay. The post-squash review sampled call paths and checked commit placement. It did not rebuild every intermediate commit or repeat live requests.
 
-| Issue | Title | Phase |
+Earlier checks included 359 focused race tests and eight fixture tests. Tinfoil Direct skipped because its fixture is missing. The delivery changes passed 90 focused race tests and three offline tests. Five live Chutes tests skipped. Those checks used Venice credentials only for live provider calls.
+
+## Attestation gaps in each phase
+
+Check the affected reports whenever evidence, verification or policy changes. Update each affected claim in the same commit. For a discovery without a code change, commit the supported findings in that phase, even if implementation stops. Record missing evidence and the next check under [open findings](#open-findings-and-next-action). Keep the route blocked when required proof is missing.
+
+| Owning report | When to review | Question to answer |
 | --- | --- | --- |
-| [#275](https://github.com/13rac1/teep/issues/275) | ACI/1: teep does not check which images the gateway runs | Phase 2 |
-| [#276](https://github.com/13rac1/teep/issues/276) | ACI/1: key custody accepts any listed KMS root with any listed gateway app id | Phase 2 |
-| [#277](https://github.com/13rac1/teep/issues/277) | `build_transparency_log` depends on the order of the Rekor answer and accepts any GitHub signer for an unlisted image | Phase 2 |
-| [#155](https://github.com/13rac1/teep/issues/155) | A single unreachable Proof of Cloud signer fails the whole check, and the report names only that peer | Phase 2 |
-| [#278](https://github.com/13rac1/teep/issues/278) | `serve` sends the first request before `e2ee_usable` and `aci_receipt_verified` are decided | Phase 2 |
-| [#281](https://github.com/13rac1/teep/issues/281) | ACI gateway compose rule: an unlisted MRSEAM passes `gateway_compose_binding` | Phase 3 |
-| [#282](https://github.com/13rac1/teep/issues/282) | ACI gateway compose rule: concurrent first checks of one commit each send both GitHub requests | Phase 3 |
-| [#284](https://github.com/13rac1/teep/issues/284) | ACI gateway compose rule: the default branch check asks GitHub for `HEAD` | Phase 3 |
-| [#285](https://github.com/13rac1/teep/issues/285) | ACI gateway compose rule: the compare answer from an old minimum commit is over 1 MiB | Phase 3 |
-| [#286](https://github.com/13rac1/teep/issues/286) | ACI gateway compose rule: a 403 that is not a rate limit blocks every commit for one minute | Phase 3 |
-| [#287](https://github.com/13rac1/teep/issues/287) | ACI gateway compose rule: no integration test covers the `GatewaySources` caches | Phase 3 |
+| [ACI gateway](../attestation_gaps/aci_gateway.md) | 1g, 1a, 1q, 1b, 1d, 2–5 | Which deployment, host, key, session and receipt claims can the client verify on each route? |
+| [ACI specification](../attestation_gaps/aci_specification.md) | 2r, 2e, 5 | What does the pinned specification require or leave open about custody, forwarding and receipts? |
+| [NEAR gateway](../attestation_gaps/near_gateway_integrity.md) | Shared NEAR v4 | Which fields, model keys, batch members and receipts can the relay inspect or replace? |
+| [NEAR compose-manager](../attestation_gaps/near_compose_manager.md) | 1s, 1a, 4 | What can the action history establish about local builds, overrides and changes after attestation? |
+| [NEAR image provenance](../attestation_gaps/near_image_provenance.md) | 1s, 2b | Which published image, platform and signer can a verifier identify? |
+| [Dstack integrity](../attestation_gaps/dstack_integrity.md) | 1c, 3 | Which release measurements can a verifier obtain and reproduce independently? |
+| [Dstack KMS custody](../attestation_gaps/dstack_kms_key_custody.md) | 1a, 2e | Which applications can derive keys and what binds each key to verified custody? |
+| [CPU and GPU binding](../attestation_gaps/gpu_cpu_binding.md) | 1b, 1d, 5 | Does the evidence associate the GPU with the serving host? |
+| [Model weights](../attestation_gaps/model_weights.md) | 1a, 2b, 5 | What does the evidence establish about the weights loaded at runtime? |
 
-### Partially addressed or excluded issues
+Use these owners when the finding applies. Keep deployment observations in deployment reports and protocol limits in the specification audit. Link to shared analysis from the Venice guide. Keep teep implementation limits in the guide or an issue. Link known verifier defects from the relevant report's `Teep Status` and distinguish them from provider limitations.
 
-- **[#131](https://github.com/13rac1/teep/issues/131) (*Proper TLS connection reuse for all providers that support it*):** Partially addressed for Venice in Phase 4 (migrating Venice to `authorizationStore` while keeping `HTTP/2.0` pooled transport). Full closure depends on Chutes and NanoGPT.
-- **[#162](https://github.com/13rac1/teep/issues/162) (*`attestAndCache` does not coalesce concurrent attestation fetches*):** Already resolved on `main` by `loadReport` / `awaitSharedReport` in `internal/proxy/report_verification.go` (`s.reportFlight.DoChan`). Close #162 directly on GitHub after verifying existing concurrency tests; do not re-implement it here.
-- **[#151](https://github.com/13rac1/teep/issues/151) (*Move the key-rejection contract into provider data and remove the per-provider name switches*):** Covered by open PR [#263](https://github.com/13rac1/teep/pull/263); do not duplicate.
-- **[#160](https://github.com/13rac1/teep/issues/160) (*Venice ecosystem: let's talk*):** External coordination thread with Venice; stays open until Venice confirms roadmap items (expected-format pins, E2EE v2.1 relay, canonical ACI/1, standing CI key).
-- **[#283](https://github.com/13rac1/teep/issues/283) (*Factor proposal: fail when an attested dstack compose installs root SSH keys from the host*):** Out of scope for this plan (a new cross-provider factor proposal). Note: live probe of `e2ee-qwen-2-5-7b-p` on 2026-12-11 (`dstack-0.5.15`, to be captured into `internal/integration/testdata/` in Phase 1) showed `app_compose.pre_launch_script` is now empty, though earlier fixtures and Phala model CVMs still motivate #283.
+Record every failed `allow_fail` factor in the applicable report's `Teep Status`. Identify the model, route, date, effective policy, evidence, consequence and remaining control. Separate skips, enforced refusals and untested cases. Distinguish independent verification, gateway assertions and provider claims. Cite the [redacted evidence](#evidence-to-collect-as-implementation-permits) and identify which finding a fix resolves or narrows.
 
-### Open PRs to wait for or coordinate with
+Create `docs/attestation_gaps/venice_integrity.md` only if evidence shows a Venice-specific limit on independent verification that the shared reports cannot adequately cover. Consider alias binding, evidence selection and relay behavior. Follow the [template](../attestation_gaps/TEMPLATE.md), include the verification surface and link the assessment from the [index](../attestation_gaps/README.md) and Venice guide. Apply the same scope test to new findings. Follow the template's resolution and removal procedure when a report ceases to apply.
 
-| Open PR | Author | Overlap | Action |
-| --- | --- | --- | --- |
-| [#263](https://github.com/13rac1/teep/pull/263) + [#228](https://github.com/13rac1/teep/pull/228) | `ai-13rac1` | Single provider registry and capability-based dispatch across `internal/proxy/`, `internal/verify/`, and `internal/provider/` | **Wait before Phase 4** (rebase `venice_upgrade_plan` on `main` after #263 merges) |
-| [#261](https://github.com/13rac1/teep/pull/261) | `amiller` | Resolves `nearaidev/compose-manager-launcher` platform manifest pin to its signed OCI index for NEAR and Venice `dstack` | **Coordinate in Phase 2** (`internal/attestation/rekor.go` and `report.go`); do not duplicate manifest-to-index resolution |
-| [#190](https://github.com/13rac1/teep/pull/190) | `ai-13rac1` | Plan for signed allowlist updates through Sigstore | **Design reference only**; do not invent a competing allowlist update mechanism |
+## Phase 0 — Reconcile dependencies and scope
 
-*(Note: PR #288 and PR #271 — which added gateway MRTD `20038376…` to `dstack_defaults.go` — are included in the `ab16b235` baseline.)*
+GitHub status checked on 2026-12-24. Use the checkout to determine implemented behavior.
 
----
+| Dependency | Disposition |
+| --- | --- |
+| [PR 263](https://github.com/13rac1/teep/pull/263), [PR 228](https://github.com/13rac1/teep/pull/228) | `591e8dba` includes the registry. PR 228 closed without merging. Remove the rebase pause. [#151](https://github.com/13rac1/teep/issues/151) remains open. Recheck remaining rejection behavior in Phase 4. |
+| [PR 261](https://github.com/13rac1/teep/pull/261) | `9c570f04` includes signed OCI index resolution. Preserve it in [#277](https://github.com/13rac1/teep/issues/277). |
+| [PR 190](https://github.com/13rac1/teep/pull/190) | Open design reference for signed allowlists. Defer distribution changes. |
+| [#155](https://github.com/13rac1/teep/issues/155), [#162](https://github.com/13rac1/teep/issues/162) | `0417704b` reports Proof of Cloud peer shortfalls without changing quorum. `loadReport` already shares concurrent misses. Both issues closed. |
+| [#276](https://github.com/13rac1/teep/issues/276) | `14a329ad` checks root and app ID pairs. [PR 314](https://github.com/13rac1/teep/pull/314) includes dstack-0.6.7, MRConfigID v3 and gateway RTMR checks. Keep the unverified August 2026 pair visible in the gap guide. Decide removal separately after checking contract evidence and deployment use. |
+| [#282](https://github.com/13rac1/teep/issues/282), [#286](https://github.com/13rac1/teep/issues/286) | `10f9dad9` shares source queries. `8f546444` distinguishes GitHub rate limits from other refusals. Retain regression coverage in [#287](https://github.com/13rac1/teep/issues/287). |
+| [#275](https://github.com/13rac1/teep/issues/275), [#278](https://github.com/13rac1/teep/issues/278) | Both reopened. The plan merge changed documentation only. Phase 2 addresses the remaining behavior. |
+| [#131](https://github.com/13rac1/teep/issues/131), [#283](https://github.com/13rac1/teep/issues/283) | Limit authorization reuse to Venice. Share protocol code where contracts agree. Defer cross-provider authorization reuse and the proposed host SSH factor to separate work. |
 
-## Current Behavior vs. Proposed Behavior
+Before shared edits, reconcile [supply-chain caching](supply_chain_caching.md) with Rekor and GitHub lookups, [Phala Cloud Tinfoil](phalacloud-tinfoil-support.md) with encryptor selection, and [Tinfoil endpoints](tinfoil_endpoints.md) and [Maple AI](mapleai_support.md) with registry and endpoint changes. Use current interfaces where the other plans predate the registry.
 
-### What `teep` does today (verified against code at `ab16b235`, committed fixtures, and live probes on 2026-12-11)
+### Phase 0 decisions
 
-1. **Endpoints and E2EE:**
-   - Venice supports only `/v1/chat/completions` → `/api/v1/chat/completions` and `/api/v1/models` ([internal/proxy/proxy.go](../../internal/proxy/proxy.go), [internal/provider/venice/models.go](../../internal/provider/venice/models.go)).
-   - Venice uses custom field-level E2EE (`secp256k1` ECDH + AES-256-GCM with `X-Venice-TEE-*` headers) in [internal/provider/venice/e2ee.go](../../internal/provider/venice/e2ee.go), encrypting only `messages[].content` and `choices[].delta.content`. `VENICE_API_KEY` defaults `E2EE` to `true` (`applyAPIKeyEnv` in [internal/config/config.go](../../internal/config/config.go)); TOML `[providers.venice]` leaves `E2EE` `false` unless `e2ee = true` is set.
-   - `api.venice.ai` already negotiates `HTTP/2.0` (via Cloudflare) on both attestation and chat completions through `tlsct.NewPooledTransport()`.
-2. **Venice catalog and attestation schema drift:**
-   - Committed fixture `internal/integration/testdata/current/venice_dstack` (2026-11-13) already shows `response_schema` failing with unknown fields `["compose_manager_attestation" "gpu_evidence_omitted" "ohttp_attestation" "ohttp_key_config"]` and missing fields `["quote" "vm_config"]` because [internal/provider/venice/venice.go](../../internal/provider/venice/venice.go) does not declare the new fields and marks `quote`/`vm_config` without `,omitempty`.
-   - Live probes on 2026-12-11 (not committed here per [planning.md](../workflows/planning.md); fresh captures will be added in Phase 1) showed 10 TEE/E2EE models (`5` `phala` ACI/1 `-p` models and `5` `near-ai` `dstack` models), with all 5 `-p` models now returning `nvidia_payload` (`gpu_evidence_omitted: false`), `service_capabilities.supported_e2ee_versions: ["2", "2.1"]`, `service_capabilities.tee_only: true`, `attestation.source_provenance.build_output_sha256`, and an empty `app_compose.pre_launch_script`, plus HTTP `429` after 10 attestation requests in ~35 s.
-   - `VerifyComposeManager` ([internal/attestation/compose_manager.go](../../internal/attestation/compose_manager.go)) and `composeManagerPending` ([internal/attestation/report.go](../../internal/attestation/report.go)) check `raw.BackendFormat != FormatNear`, so `compose_manager_quote`, `compose_manager_tcb`, and `compose_manager_actions` report `NotApplicable` on Venice even though Venice's `near-ai` models send `compose_manager_attestation`.
-3. **Transport, caching, and rate limiting:**
-   - `attestAndCache` calls `loadReport` ([internal/proxy/report_verification.go](../../internal/proxy/report_verification.go)), which already coalesces concurrent cache misses via `s.reportFlight.DoChan` (closing the gap described in #162).
-   - However, Venice still uses the legacy 1-hour `AttestationCacheTTL` report cache instead of `authorizationStore`, because `endpointHandler` / `handleReport` ([internal/proxy/proxy.go](../../internal/proxy/proxy.go):1988, 2018, 3445; with `TLSBound`-only checks at `:1175`, `:1694`, and `:3437`), `handleAuthorizedEndpoint` / `authorizedAttempt` ([internal/proxy/authorized_inference.go](../../internal/proxy/authorized_inference.go)), `handleExploreAttest` / `loopbackInfer` ([internal/proxy/explore.go](../../internal/proxy/explore.go):106, 205, 260; with `TLSBound`-only `Pinned` at `:55`), the `teep verify` reads of `prov.UsesTLSBinding`, which `registry.New` sets (`Run`, `runEvidence`, `report` and `evidenceE2EEOutcome` in [internal/verify/verify.go](../../internal/verify/verify.go), and `testStandaloneInference` in [internal/verify/tls_inference.go](../../internal/verify/tls_inference.go)), and `newAuthorization` ([internal/proxy/authorization.go](../../internal/proxy/authorization.go)) require `prov.UsesTLSBinding` and a hardware-bound `TransportIdentity` matching `api.venice.ai`.
-   - `s.negCache` records HTTP `429` attestation failures without honoring `Retry-After`.
-4. **Shared ACI/1 and supply-chain gaps:**
-   - Gateway image repos in `aci.GatewayImages()` are not enforced on ACI/1 (`#275`): `checkComponentRepoPolicy` returns early on `len(in.ImageRepos) == 0`, and `component_recognition` is waived in `ACIDefaultAllowFail`.
-   - At the baseline, `gatewayKMSRootAllow` and `gatewayAppIDAllow` in [internal/provider/aci/keyset.go](../../internal/provider/aci/keyset.go) were two independent slices (`#276`). They are now the pairs of `gatewayIdentityAllow`, and `verifyKeyCustody` accepts a root only with an app ID of its own pair.
-   - `build_transparency_log` takes the first Rekor entry with a Fulcio certificate and accepts any GitHub Actions signer for unlisted images (`#277`).
-   - Proof of Cloud (`PoCClient.CheckQuote`) fails the entire check when one trust-server peer has an expired cert and reports only that peer (`#155`).
-   - `GatewaySources` and `gateway_compose_template_allow` in [internal/attestation/gateway_template.go](../../internal/attestation/gateway_template.go) have six tracked edge cases and missing integration tests (`#281`, `#282`, `#284`, `#285`, `#286`, `#287`).
-   - `teep serve` sends the first request before deferred `e2ee_usable` and `aci_receipt_verified` are decided (`#278`).
+The transport, probe ordering and compose parsing fixes can use controlled tests with the existing formats. They do not need a new route classification policy. Defer that decision to 1a. Complete the admission checks there before counting new live probes as evidence for the upgrade.
 
-### Proposed behavior
+In the route comparison, neither [report target](../../Makefile) appeared in the catalog. The old Qwen ID returned dstack evidence naming a different upstream model. The old GLM ID returned HTTP 404. An ID can resolve even when absent from the catalog. Require independent alias policy in 1a and replace both positive targets in 1v.
 
-- **Schema and verification parity:** Parse all live Venice `dstack` and `aci/1` fields cleanly (reusing `nearparse` types and `,omitempty` optionality), require `compose_manager_*` verification via one shared predicate over `RawAttestation` and `ComposeBinding`, and refresh reproduced RTMR1–2 allowlists and replay fixtures.
-- **ACI/1 and shared verifier hardening:** Fix `#275`, `#276`, `#277`, `#155`, `#278`, `#281`, `#282`, `#284`, `#285`, `#286`, and `#287` with regression tests in one isolated commit per issue; add generic E2EE v2.1 client support selected from the hardware-bound keyset (never from unquoted `service_capabilities`).
-- **Key-bound `authorizationStore` admission:** Introduce an explicit `AuthorizationScope` capability (`TLSBound` vs. `KeyBound`) instead of overloading `UsesTLSBinding`, with bounded `Retry-After` handling, explicit lifetimes, and explicit key-rejection invalidation.
-- **Documentation:** Create `docs/providers/venice/venice_support.md` in Phase 1 and update all owning documents in the same phase that changes each behavior.
+- **Compose-manager.** Require this evidence for every supported Venice dstack route. All five samples include the launcher. The route requirement prevents removal of the evidence or a waived compose check from disabling verification. Keep the two Qwen local builds as refusal cases. With the existing service image rule, a positive result requires deployments without those local builds.
+- **OHTTP.** Treat OHTTP configuration as auxiliary on the current Venice `v1` chat path. The [protocol comparison](venice_2026-12-24/README.md#protocol-comparison), [chat encryptor](../../internal/provider/venice/e2ee.go) and [probe](../../internal/verify/e2ee.go) identify the inputs to chat encryption. [REPORTDATA](../../internal/provider/venice/reportdata.go) binds the secp256k1 address and client nonce. It establishes no authority for the separate Ed25519 OHTTP signer. Never use the OHTTP configuration for routing, key selection, proof of a factor or inference.
+- **Protocol scope.** Both dstack and ACI compatibility carry Venice `v1` chat. The [second catalog sample](venice_2026-12-24/protocols.json) also advertises `near-v4` on five models. That protocol carries a batch of attestations and uses a sealed request. Require explicit [shared protocol selection](#shared-near-v4-investigation). It supplies no evidence for canonical ACI support in Phase 5. Never negotiate a different protocol from a response or retry with a weaker one.
 
----
+## Phase 1 — Verify Venice evidence and refresh fixtures
 
-## Ordered Phases and Commit Boundaries
+### Observations at the revision baseline
 
-### Phase 1: Venice live schema parity, compose-manager verification, fixture refresh, and initial Venice doc
+[Registry construction](../../internal/provider/registry/registry.go) selects the Venice encryptor and compatibility REPORTDATA verifier. [Configuration](../../internal/config/config.go) defaults E2EE to true for both TOML and the environment since [PR 315](https://github.com/13rac1/teep/pull/315). Test explicit `e2ee = false` separately.
 
-- **Open PR dependencies:** None (baseline `ab16b235` already includes PR #288 and PR #271, including gateway MRTD `20038376…` in `dstack_defaults.go`).
-- **Commit boundary:** One commit for Venice `dstack` + `aci/1` schema parsing, `compose_manager_*` support on Venice `near-ai` models, refreshed fixtures, and initial owning documentation.
-- **Changes:**
-  1. In `internal/provider/venice/venice.go`:
-     - Reuse `nearparse.ComposeManagerAttestation` and `nearparse.OHTTP` from `internal/provider/nearparse/auxiliary.go` (compliant with `teeplint`'s ban on `json.RawMessage`, preserving action-count bounds and `.UnknownFields("venice")` propagation), and add `OHTTPKeyConfig *string` (`json:"ohttp_key_config,omitempty"`, matching `internal/provider/nearparse/model.go`) and `GPUEvidenceOmitted *bool` (`json:"gpu_evidence_omitted,omitempty"`).
-     - Add `,omitempty` to the unused duplicate top-level fields (`Quote`, `VMConfig`, `DupSigningKey`, `RequestNonce` — parsed only to silence `jsonstrict` and never read by `parseDstack`, which reads required `IntelQuote`, `Info.VMConfig`, `SigningKey`, and `Nonce`). Add unit tests verifying that omitting the 4 duplicate fields produces zero missing-field warnings while omitting required `intel_quote`, `signing_public_key`, or `nonce` still fails closed.
-     - Propagate `ComposeManagerAttestation` into `attestation.RawAttestation`.
-  2. In `internal/provider/aci/aci.go`:
-     - Add `,omitempty` optional fields `GPUEvidenceOmitted *bool` on the compatibility response, `TeeOnly *bool` on `aciServiceCaps`, and `BuildOutputSHA256 *string` on `aciSourceProvenance`. The `,omitempty` tag is required because `aciServiceCaps` and `aciSourceProvenance` are shared with `aciCanonicalReport`, where `ParseCanonical` (`internal/provider/aci/canonical.go`) fails closed on any missing field.
-     - Update `internal/provider/aci/image_provenance_test.go`, which currently asserts `build_output_sha256` is reported as unknown.
-  3. In `internal/attestation/compose_manager.go` and `internal/attestation/report.go`:
-     - Define one shared predicate `RequiresComposeManager(raw *RawAttestation, composeBinding *ComposeBindingResult) bool` used by both `VerifyComposeManager` (updating its doc comment from "It returns nil for every other backend format") and `composeManagerPending`, returning `true` whenever: (a) `raw.BackendFormat == FormatNear`, (b) `len(raw.ComposeManagerAttestation) > 0`, or (c) `composeBinding != nil && composeBinding.Verified` and the quote-bound `app_compose` runs `nearaidev/compose-manager-launcher`.
-     - If `compose_binding` is waived/failed (so `composeBinding.Verified == false`), `app_compose` is unauthenticated; condition (b) still catches any present `compose_manager_attestation` and condition (a) still catches `FormatNear`, while waiving `compose_binding` itself remains an explicit policy weakening.
-     - Scope note: within a `dstack` response, this prevents silently dropping `compose_manager_attestation`; a provider can still downgrade a `dstack` model to a genuine `aci/1` report (the format downgrade gap recorded in [aci_gateway.md](../attestation_gaps/aci_gateway.md), which requires a per-model expected-format pin tracked under #160).
-     - Add `FactorCMActions` to `VeniceDefaultAllowFail` under the `AGENTS.md` waiver rule (the same reason as `NearcloudDefaultAllowFail` / `NeardirectDefaultAllowFail`: NEAR's `compose_manager_actions` fails on live hosts whose action logs build images in-CVM or pin images by tag; see [near_compose_manager.md](../attestation_gaps/near_compose_manager.md)), keeping `FactorCMQuote` and `FactorCMTCB` enforced. Update `internal/attestation/report_test.go` (`VeniceDefaultAllowFail` equality assertion).
-  4. In `internal/provider/venice/policy.go`:
-     - Reproduce Venice RTMR1 and RTMR2 from the official non-dev `Dstack-TEE/meta-dstack` release using `dstack-mr measure` (`is_dev: false`, per [docs/measurement_allowlists.md](../measurement_allowlists.md)) before updating `DefaultMeasurementPolicy()`; leave RTMR0 hardware-specific values in `allow_fail` without adding unverified observed values.
-  5. Refresh Venice replay fixtures in `internal/integration/testdata/` (keeping `venice_aci_2` as a historical `gpu_evidence_omitted: true` fixture alongside fresh live `dstack` and `aci/1` captures) and update unit tests in `internal/provider/venice/` and `internal/provider/aci/`.
-  6. **Owning docs (in this commit):** Create `docs/providers/venice/venice_support.md` (modeled on [tinfoil_support.md](../providers/tinfoil/tinfoil_support.md)), update [docs/attestation_gaps/aci_gateway.md](../attestation_gaps/aci_gateway.md) with the refreshed live captures (`nvidia_payload` present, empty `pre_launch_script`, `tee_only: true`, E2EE v2.1 advertised), and update [docs/measurement_allowlists.md](../measurement_allowlists.md).
-- **Acceptance checks:** `make check`; Venice and ACI replay tests pass; live `teep verify venice` reports zero unknown/missing `response_schema` fields on both `e2ee-glm-5-3-flash` and `e2ee-qwen-2-5-7b-p`.
+Venice serves chat through `/api/v1/chat/completions` and lists models at `/api/v1/models`. The custom `X-Venice-TEE-*` protocol does not protect every request field. Preserve the [endpoint restrictions](../api_support.md).
 
-### Phase 2: ACI/1 gateway hardening, shared verifier fixes, bounded `429` backoff, and generic E2EE v2.1 (#275, #276, #277, #155, #278)
+The [initial 2026-12-24 samples](venice_2026-12-24/README.md) cover the ten [catalog entries](venice_2026-12-24/models.json) with TEE or E2EE support. Each attestation GET returned HTTP 200, a nonempty `nvidia_payload` and `gpu_evidence_omitted: false`.
 
-- **Open PR dependencies:** Coordinate with PR [#261](https://github.com/13rac1/teep/pull/261) on `internal/attestation/rekor.go` and `report.go`. None of these commits depend on PR #263.
-- **Commit boundary:** Seven isolated commits (one per issue or independent capability, each with failing-without-fix unit tests and owning doc updates):
-  1. **Fix #275 (`internal/attestation/report.go`, `internal/provider/aci/policy.go`):** Check gateway compose images against `aci.GatewayImages()` inside an **enforced gateway factor** (`gateway_compose_binding` or a dedicated enforced gateway-image factor), **not** inside `component_recognition` (which is waived in `ACIDefaultAllowFail` and must stay `Fail` when `len(in.ImageRepos) == 0` so it never passes on other evidence). Update [aci_gateway.md](../attestation_gaps/aci_gateway.md) and [README_ADVANCED.md](../../README_ADVANCED.md).
-  2. **#276 (`internal/provider/aci/keyset.go`):** The pairs are done (`gatewayIdentityAllow`, checked in `verifyKeyCustody`). What remains is to drop the unverified `2026-08-25` legacy pair if no live deployment uses it, and to update [aci_gateway.md](../attestation_gaps/aci_gateway.md).
-  3. **Fix #277 (`internal/attestation/rekor.go`, `internal/attestation/report.go`):** Make `build_transparency_log` independent of Rekor entry ordering and refuse arbitrary GitHub Actions signers for unlisted images.
-  4. **Fix #155 (`internal/attestation/poc.go`, `internal/attestation/report.go`):** Report per-peer Proof of Cloud outcomes clearly when one signer is unreachable or has an expired certificate, and define quorum/failure reporting so an operator can distinguish a one-peer outage from an unregistered CPU.
-  5. **Fix #278 (`internal/proxy/`):** Decide `e2ee_usable` and `aci_receipt_verified` before sending user inference traffic when those factors are enforced in `teep serve` (via a bounded, non-user probe on initial authorization acquisition), with regression tests proving user prompts are never sent before enforced deferred factors pass. Update [docs/transport/README.md](../transport/README.md).
-  6. **Bounded `429` / `Retry-After` handling (`internal/proxy/`):** Honor `Retry-After` on HTTP `429` attestation responses with explicit lower and upper bounds (for example, min `1s`, max `negativeCacheTTL`) so an untrusted relay can neither disable cooldown nor block a model indefinitely, keyed per `EvidenceScope().SingleflightKey()` (matching `negative` in `internal/proxy/authorized_route.go:72-76`). Update [docs/transport/retries.md](../transport/retries.md).
-  7. **Generic ACI E2EE v2.1 (`internal/e2ee/`, `internal/provider/aci/`):** Implement E2EE v2.1 (binding client reply key and clear fields per `private-ai-gateway` `spec/e2ee-v2.md`). Select v2.1 **only from the hardware-bound `workload_keyset` or a fixed provider requirement (refusing fallback to v2)** — never from unquoted `service_capabilities.supported_e2ee_versions`. Add a negative test that strips `"2.1"` from `service_capabilities` and verifies v2.1 is still required/used without falling back to v2, plus tests covering tool calls and reasoning fields (verifying no regression of #240). Update [docs/api_support.md](../api_support.md) and [aci_gateway.md](../attestation_gaps/aci_gateway.md).
-- **Acceptance checks:** `make check`; failing-without-fix unit tests for every commit.
+| Observed responses | Evidence and limits |
+| --- | --- |
+| Five ACI/1 compatibility responses | All advertised `2.1` and `tee_only: true` and included `attestation.source_provenance.build_output_sha256`. Top-level and nested quotes agreed. Each keyset used one X25519 public key and ID for two suites. No sample demonstrates canonical relay support. |
+| Five dstack responses | All contained `intel_quote`, `compose_manager_attestation` and matching nonempty nested and flat OHTTP key configurations. No sample covers a null key. The quote measurements and VM configuration match the dstack-nvidia-0.5.15 candidate in 1c. The GLM application name says 0.5.11. Never select measurements by application name. |
 
-### Phase 3: ACI gateway compose rule fixes and integration tests (#281, #282, #284, #285, #286, #287)
+The [GLM report](venice_2026-12-24/dstack/report.txt) and [Qwen compatibility report](venice_2026-12-24/aci/report.txt) had six and sixteen allowed failures respectively. Both baseline verifications exited zero. Both failed `response_schema` and passed `e2ee_usable`, `nvidia_signature` and `nvidia_nonce_client_bound`. GLM failed `tee_boot_config`. The compatibility sample passed `gateway_tee_boot_config` and `gateway_compose_binding` but failed `component_recognition` and `aci_backend_named`. Keep all allowed findings visible and document the gaps.
 
-- **Open PR dependencies:** None (reconcile against [docs/plans/supply_chain_caching.md](supply_chain_caching.md) if any commits landed).
-- **Commit boundary:** Six isolated commits — strictly **one commit per issue** — in `internal/attestation/gateway_template.go`, `internal/integration/`, and owning docs ([docs/measurement_allowlists.md](../measurement_allowlists.md), [docs/attestation_gaps/aci_gateway.md](../attestation_gaps/aci_gateway.md)):
-  1. **Fix #281:** Require `MRSEAM` membership in `checkGatewayOS` / `gateway_compose_binding` when `gateway_compose_template_allow` is configured.
-  2. **Fix #282:** Coalesce concurrent first checks of the same `(repo, minimum, commit)` in `GatewaySources.checkPublished` via singleflight running under a **bounded server-owned context** (per `AGENTS.md`: one client's cancellation must not cancel verification needed by another client).
-  3. **Fix #284:** Use an explicit branch ref (`refs/heads/<branch>`) rather than `"HEAD"` in `checkPublished`, taking the branch name from verifier gateway policy configuration (defaulting to `"main"`, never from the untrusted or attested compose).
-  4. **Fix #285:** Replace the oversized `compare/<min>...<commit>` response (>1 MiB when `gateway_min_commit` is old) with a bounded query that **preserves the ancestry check** (for example, GitHub's GraphQL `repository.object.history` or compare status check without file patches, rejecting any commit whose ancestry from `gateway_min_commit` on the configured branch cannot be proved — never a bare commit-existence lookup).
-  5. **Fix #286:** Distinguish true GitHub rate-limit responses (`429`, or `403` with `x-ratelimit-remaining: 0` or `Retry-After`) from non-rate-limit `403` responses in `rateLimitRetryAt`.
-  6. **Fix #287:** Add integration tests configuring `gateway_compose_template_allow` to exercise `GatewaySources` caches (confirmed commits, refusals, rate-limit block, and concurrent callers under `-race`).
-- **Acceptance checks:** `make check`; new `GatewaySources` unit and integration tests pass under `-race`.
+The [separate compose checks](venice_2026-12-24/README.md#additional-dstack-checks) found matching quote measurements and action bindings for all five dstack samples. Both Qwen dstack models reference a compose file with local builds. The existing service image rule rejects it even though the file hash matches. Resolve the deployment with the provider before expecting a positive result. Never accept the hash as proof of the built images.
 
-### Intermediate Integration Boundary 1 (Phases 1–3)
+### 1g — Reconcile the existing gap reports
 
-- **Scope:** Accumulated commits from Phases 1–3 and all unsquashed `--fixup` commits.
-- **Required evidence:** `make check`, `make integration`, and a fresh independent boundary review over the full diff and call chains per [docs/workflows/review.md](../workflows/review.md).
-- **Exit criteria:** Zero unresolved material findings; `--fixup` commits squashed into their introducing commits with empty `git diff <pre-squash-HEAD> HEAD` tree parity; post-squash review clean (if fixups existed); checkpoint table updated with final SHAs.
+Use a separate documentation commit for the [baseline observations](#observations-at-the-revision-baseline). Account for all six dstack and sixteen ACI allowed failures by factor in the applicable reports. Group common causes without losing individual outcomes. Create the Venice guide per the [provider requirements](../providers/README.md#provider-documentation-requirements), link it from the provider index and link each route to the relevant reports. Describe only current behavior.
 
-### Planned pause: Rebase on PR #263
+In the ACI gateway assessment, date the older v2-only and missing GPU observations. Compare them with the five compatibility samples from 2026-12-24. Separate advertised v2.1 and `tee_only` from verified custody, actual suite use and forwarding. Distinguish GPU payload presence from verified signatures, nonce binding and host association. Keep the two full reports separate from the eight attestation-only samples. The [route extract](venice_2026-12-24/README.md#route-comparison) cannot authenticate the omitted bodies.
 
-- Wait for PR [#263](https://github.com/13rac1/teep/pull/263) (+ [#228](https://github.com/13rac1/teep/pull/228), single provider registry and capability-based dispatch) to merge into `main`, then rebase `venice_upgrade_plan` onto `main` so Phase 4 builds on the new registry rather than duplicating provider-name switches.
-- Incorporate answers from the postponed Venice meeting (E2EE v2.1 relay timeline, canonical `/v1/aci/attestation`, `attested_sessions`, end-user receipts, and `near-ai` roadmap) into Phase 5 before starting it.
+### Evidence to collect as implementation permits
 
-### Phase 4: Key-bound `authorizationStore` admission, per-format encryptor dispatch, and Venice key-rejection contract
+Collect live samples only with authorization. Record UTC time, code revision, authority, exact model, effective policy and factor outcomes. Retain the client nonce and signed bytes. Remove credentials, account identifiers, inference exchanges and upstream error prose per [capture rules](../workflows/planning.md#updating-progress-in-place). Check each replay in a clean environment. Keep independent source lookups separate from traffic that teep actually sent.
 
-- **Open PR dependencies:** Wait for PR [#263](https://github.com/13rac1/teep/pull/263) (+ [#228](https://github.com/13rac1/teep/pull/228)).
-- **Commit boundary:** Three isolated commits (each with unit tests and owning doc updates in `docs/transport/README.md`, `docs/transport/retries.md`, `docs/transport/testing.md`, and `docs/providers/venice/venice_support.md`):
-  1. **Commit 4a — `AuthorizationScope` capability for `authorizationStore` (`internal/provider/provider.go`, `internal/proxy/authorization.go`, `internal/proxy/authorized_route.go`, `internal/proxy/authorized_inference.go`, `internal/proxy/proxy.go`, `internal/proxy/explore.go`, `internal/verify/factory.go`, `internal/verify/verify.go`):**
-     - Introduce an explicit `AuthorizationScope` capability (`TLSBound` vs. `KeyBound`) rather than overloading `UsesTLSBinding`.
-     - Admit a `KeyBound` entry into `authorizationStore` **only** when `requireE2EE == true` (with an attested E2EE key kind and bounded lifetime: keyset `not_after` for ACI/1, or `AttestationCacheTTL` (1 hour) for `dstack` models that carry no keyset `not_after`). A TOML `venice` config with `e2ee = false` stays off `authorizationStore` on the bounded report cache.
-     - Base HTTP client selection (`s.pinnedClientForIdentity` vs. `s.upstreamClient`) strictly on `AuthorizationScope` (`TLSBound` vs. `KeyBound`), **never** on whether `value.identity` is zero-valued. A `TLSBound` provider with a missing `value.identity` must fail closed (add a regression test with a `TLSBound` provider lacking `value.identity`).
-     - Update all affected callers:
-       - `internal/proxy/authorized_inference.go` (`authorizedAttempt`, `authorizationIdentityDiagnostics` fallback to `value.key.Authority()` for `KeyBound` entries).
-       - `internal/proxy/proxy.go`: keep `ProviderUsesTLSBinding` (line 1175), `notCoveredMessage` (line 1694 — whether disabling E2EE falls back to an attested TLS connection), and `?authority=` validation in `handleReport` (line 3437) strictly `TLSBound`-only; switch `endpointHandler` cache/store selection (lines 1988, 2018) and `handleReport` store lookup (line 3445) to the `authorizationStore` admission predicate (`TLSBound`, or `KeyBound` when `E2EE == true`).
-       - `internal/proxy/explore.go`: keep `Pinned` (line 55) strictly `TLSBound`-only; switch `handleExploreAttest` (line 106) and `loopbackInfer` (lines 205, 260) to the `authorizationStore` admission predicate so `teep explore` reads Venice reports from `s.authorizations` instead of an empty `s.cache`.
-       - `internal/verify/verify.go` (`Run`, `runEvidence`, `report` with `E2EEConfigured` and `ProviderUsesTLSBinding`, and `evidenceE2EEOutcome`) and `internal/verify/tls_inference.go` (`testStandaloneInference`) — keeping `ProviderUsesTLSBinding` strictly for TLS-binding providers while setting `E2EEConfigured` for any provider with E2EE enabled).
-  2. **Commit 4b — Per-format encryptor dispatch (`internal/provider/`, `internal/proxy/`, `internal/verify/`):**
-     - Reuse the existing per-format dispatch pattern (`AuthorizationKeyACIv2` in `internal/provider/provider.go:130-131` and `ReportDataVerifier` / `GatewayReportDataVerifier` in `internal/proxy/proxy.go:769-772`) to select the encryptor per attestation format (`dstack` vs. `aci/1`) without introducing a new dispatcher type, reconciling with [docs/plans/phalacloud-tinfoil-support.md](phalacloud-tinfoil-support.md).
-  3. **Commit 4c — Explicit Venice key-rejection & invalidation contract (`internal/provider/venice/`, `internal/proxy/`):**
-     - Define Venice's key-rejection and decryption-failure invalidation rules in provider capability data (following #263's registry): any E2EE decryption failure, unchecked 2xx status (`!= 200`), or upstream key/session rejection invalidates only the used `authorizationGeneration` and requires fresh re-attestation on the next request.
-- **Acceptance checks:** `make check`; concurrent multi-model (`dstack` + `aci/1` simultaneously) `-race` tests covering cache miss coalescing, `not_after` and 1-hour `dstack` expiry, `e2ee = false` non-admission into `authorizationStore`, `TLSBound`-without-identity fail-closed test, `/v1/tee/report` and `teep explore` lookups, and generation-safe invalidation.
+| When | Required evidence |
+| --- | --- |
+| After 1t and 1p | Count HTTP transmissions in controlled TLS tests for both existing formats. Require one send for an eligible probe and zero on refusal. A recorded outcome cannot demonstrate ordering. |
+| After 1s through 1d | After 1a, and after 1q and 1b for ACI, pair an eligible live probe for each format with controlled refusals. Capture each served route and evidence variant under the reviewed policy. Include complete compose source, registry, index and signer lookups. Obtain GLM Flash or DeepSeek dstack positive evidence and a Qwen local-build refusal if still deployed. Record real null or absent OHTTP evidence if available. Label constructed negative cases separately. |
+| Before each dependent step in 2a–2e and again in production verification | Repeat image comparisons on each authorized deployment. Retain exact verified subjects, checkpoints, trust material and unresolved images. Record actual probe count, billing units if available and receipt outcomes per model and generation. Verify the required key bindings and v2.1 exchange in 2e. Report the independent KMS derivation result. |
+| After 3 and 4 | Record actual branch and minimum comparisons, cold and shared request counts, cache reuse, invalidation and renewal across a key change. Retain only nonsecret timing and status metadata for natural throttling and recovery. Do not induce quota exhaustion. |
+| After 5a and 5b | Verify default dstack and compatibility service, response findings and refusal under explicit enforcement. Record the limits of independent statement checks. Apply canonical tests only to a confirmed canonical route. |
 
-### Phase 5: Canonical ACI/1 Venice support and final owning documentation pass
+Once the applicable Phase 1 checks above are in place, repeat the two baseline verifications with default enforcement in fresh private directories under `CAPTURE_ROOT`.
 
-- **Open PR dependencies:** Venice meeting confirmation and Venice-side rollout of canonical `/v1/aci/attestation`, E2EE v2.1 forwarding, `attested_sessions`, and end-user receipts.
-- **Commit boundary:** One commit for canonical ACI/1 Venice support + owning documentation updates (`docs/providers/venice/venice_support.md`, `docs/attestation_gaps/aci_gateway.md`, `docs/api_support.md`, `README.md`, `README_ADVANCED.md`):
-  - Switch Venice ACI/1 models from the compatibility route + custom `X-Venice-TEE-*` E2EE to canonical `/v1/aci/attestation` + E2EE v2.1 + `attested_sessions` / `provider.aci_session_ids` + receipt verification as a **fixed provider configuration/release change** (never a runtime probe that a relay could downgrade back to the compatibility route or v2).
-  - Update `internal/proxy/receipt.go` to select `s.upstreamClient` vs. `s.pinnedClientForIdentity` based on `AuthorizationScope` (`KeyBound` vs. `TLSBound`), failing closed if a `TLSBound` provider lacks `value.identity`.
-  - Share gateway-scoped authorization across Venice `-p` models when canonical gateway attestation is served, while retaining Venice `dstack` E2EE for `near-ai` models.
-- **Acceptance checks:** `make check`; replay integration tests for canonical ACI/1 Venice captures, response-key substitution negative tests, and technical/adversarial documentation review against source files and captures.
+```sh
+go run ./cmd/teep verify venice --model e2ee-glm-5-3-flash --capture "${CAPTURE_ROOT:?}/dstack"
+go run ./cmd/teep verify venice --model e2ee-qwen-2-5-7b-p --capture "${CAPTURE_ROOT:?}/aci"
+```
 
-### Final Integration Boundary and Completed-Plan Cleanup
+The 2026-12-11 observation of HTTP 429 after ten requests in about 35 seconds remains historical and unverified. It sets no rate or timeout. Record the next natural occurrence in 4c.
 
-- **Final Integration Boundary:** Run `make check`, `make integration`, and `make reports` (with `VENICE_API_KEY` and `TEEP_LIVE_TESTS=1`), then run a fresh independent review over the full combined diff `git diff <base>..HEAD` and all prior findings per [docs/workflows/review.md](../workflows/review.md). Squash any `--fixup` commits, verify empty `git diff <pre-squash-HEAD> HEAD`, rerun invalidated checks, and run the post-squash review.
-- **Completed-plan cleanup:** Verify every enduring rule, trust boundary, and limitation lives in its owning maintained documentation, delete `docs/plans/venice_upgrade.md` from the working tree (preserving any unimplemented Venice-blocked portion of Phase 5 in a focused follow-up plan if Venice has not shipped its relay changes yet), check inbound links and `git diff --check`, commit the cleanup, and run a fresh independent review of the final plan-free diff `git diff <base>..HEAD`.
+### Implementation commits
 
----
+1. **1t — Fix transport replay before counting probes.** The [proxy POST](../../internal/proxy/proxy.go) and [Venice probe](../../internal/verify/e2ee.go) use `bytes.NewReader`, which lets Go set `GetBody`. A single application attempt can still send the body again on HTTP/2.
 
-## Separate Follow-Up Enforcement PRs (Outside This Plan's Implementation PR)
+   Require `GetBody == nil` as in [`PrepareInference`](../../internal/provider/inference.go) and remove the probe's per-request `Connection: close`. Check both request builders and count transmissions with a TLS HTTP/2 server. Exercise a retryable stream refusal after body consumption. Require no second transmission and continued progress of an unrelated stream. Update the [transport contract and tests](../transport/testing.md).
 
-Per [AGENTS.md](../../AGENTS.md#enforcement-and-allow_fail), changing a factor from allowed to enforced requires its own dedicated pull request citing live fleet data showing every instance passes:
+   `doE2EEStreamTest` owns the client from `e2eeTestClient`. Defer `CloseIdleConnections` before sending so it runs after response body cleanup and also on request failure. Verify cleanup on success, error and cancellation with and without the capture wrapper. Leave injected clients and shared proxy pools with their owners per [transport](../transport/README.md).
+2. **1p — Fix standalone probe ordering.** [`evidenceVerifier.report`](../../internal/verify/verify.go) calls `e2eeProbe` before gateway source checks, compose-manager verification, ACI key custody and replica verification. [`testE2EEVenice`](../../internal/verify/e2ee.go) can send a billable synthetic request with the supplied key before the report blocks it.
 
-1. **Enforce `nvidia_signature` and `nvidia_nonce_client_bound` on `VeniceACIDefaultAllowFail`:** Remove both waivers from `VeniceACIDefaultAllowFail` in `internal/attestation/report.go` once live captures across all 5 Venice `-p` models confirm `nvidia_payload` is consistently present.
-2. **Enforce `e2ee_usable` on Venice:** Remove `FactorE2EEUsable` from Venice's default `allow_fail` lists after Phase 2 (#278) lands and live fleet data confirms every Venice TEE/E2EE model passes.
+   Finish all existing prerequisite checks first. Repeat these tests with the additional route and evidence checks as they land. Set `E2EEConfigured` from the actual probe configuration independently of TLS binding. Defer only the pending result so enforcing `e2ee_usable` cannot block its own test. Check route identity, key binding, expiry and NRAS admission before the single live probe. Finalize the probe factor and blocking decision before returning the report.
+
+   Test default and enforced `e2ee_usable` policies. Keep a failed or skipped probe visible. Send no live probes offline or during replay, including replay with a test key but no recorded E2EE result. Preserve the standalone Venice E2EE diagnostic when `serve` has opted out of encryption. Test the two modes separately. A diagnostic cannot enable proxy E2EE or authorize a plaintext probe.
+
+   **1p.1 — Fix replay defaults first.** Correct [replay configuration](../../internal/integration/verify_run_test.go) for Venice, including [concurrent formats](../../internal/integration/venice_concurrent_formats_test.go). Load the production default with E2EE on, then test an explicit opt-out separately. Keep replay isolated from live credentials. Assert the effective mode and binding for each route.
+
+   **1p.2 — Order the live probe.** Count chat POSTs with a TLS test server through `verify.Run`. Require one for an eligible live probe and zero for blocked evidence, a failed key binding, custody failures outside the [KMS identity exception](../attestation_gaps/aci_gateway.md#aci-encryption-suites) or expired authorization. Exercise both Venice formats and verify that other providers keep their probe contracts. A replay with `CapturedE2EE` cannot prove ordering.
+3. **1s — Fix incomplete compose coverage, [#165](https://github.com/13rac1/teep/issues/165).** Deliver the shared parsing precondition in [supply-chain caching](supply_chain_caching.md) once, before launcher detection and gateway image checks. If it has landed, verify its coverage and reuse it. Update [compose extraction](../../internal/attestation/compose.go), both verification callers, [result collection](../../internal/attestation/instances.go), report evaluators and [NEAR verification](../providers/near/near_attestation.md) together.
+
+   Bind the original bytes. Use a bounded structural parser for supported `services.*.image` entries with the pinned YAML library. Return unknown fields to the caller. Reject malformed or ambiguous input, unsupported resolution and overflow. Never scan raw text after a parse error. Preserve each tier, repository and digest relation even when lookups share bytes.
+
+   Keep tag-only services visible. They cannot satisfy a digest requirement. Verify literal pinned defaults, including `COMPOSE_MANAGER_IMAGE` and `OTELCOL_MANAGEMENT_IMAGE`, without reading the environment or running scripts. Record the runtime override gap and keep separate action-file checks. Compare all required components with their results. A missing lookup cannot disappear from an enforced signer check because `sigstore_verification` is allowed to fail.
+
+   In the compose-manager and image provenance reports, distinguish the services a verifier can enumerate from the images and runtime values it can authenticate. Scope Venice findings to deployments that use the sampled launcher.
+
+   Fuzz the parser. Test duplicate services, comments, variable defaults and overrides, 65 digests, shared digests across repositories and tiers, and a missing final result. Count required and diagnostic requests separately. Replay NEAR and Venice with the required registry and signed index exchanges. Preserve the [historical launcher lookup failure](../../internal/integration/testdata/current/venice_dstack/report.txt) as a refusal case where required signer evidence is absent.
+4. **1a — Route classification and Venice dstack evidence.**
+
+   **Point of discussion.** Decide how both `serve` and `verify` establish the expected evidence before selecting a verifier or applying format-specific policy. Reconcile the authority, exact model, aliases, `upstream_model` and supported protocol with the provider contract and redacted samples. Both formats can use `v1`. A protocol name alone cannot distinguish them.
+
+   Compare a reviewed local mapping with an authenticated source for the same requirements. Do not assume a static model list is necessary. Require a trusted expectation independent of the returned attestation, a model suffix or catalog claim. Document how to handle new models and migrations. Refuse ambiguous, unknown and conflicting routes. Test that substituting a valid report of the other format cannot remove a mandatory check.
+
+   Resolve the expected protocol and evidence requirements once for the configured authority and exact model before any verification or cache reuse. Carry that decision unchanged through both callers. Bring any necessary route setup forward from 4b without changing authorization reuse. Check both E2EE and explicit TLS-only operation. On the `v1` E2EE path require the outer `ecdsa` algorithm and the bound secp256k1 key. Verify request selection in the attester, proxy and standalone probe with controlled TLS tests. If the GET query changes, capture new exchanges for exact [replay matching](../../internal/capture/capture.go).
+
+   Reject mixed formats, duplicate markers, null or empty `api_version` and unsupported versions before applying `allow_fail`. A non-null `gateway_attestation` already selects an unsupported [format](../../internal/formatdetect/detect.go) for Venice. Reject `gateway_attestation`, `model_attestations` or `all_attestations` by presence on either Venice `v1` variant, including null, empty and partial batches. Test a batch with an otherwise valid top-level quote and key. Preserve the matching ACI quote echo in 1q. Require zero authorization publication and zero probe or proxy chat sends on rejection.
+
+   **1a.1 — Resolve and check the route.** Freeze the reviewed mapping at startup for the lifetime of the server. Require one expected protocol and format per provider, normalized authority and exact model. Validate aliases and expected upstream IDs before use. Reject conflicting configuration at startup. Treat an unlisted alias such as the observed Qwen 3.5 ID as unknown until reviewed, even with a matching echo. Never share authorization on the strength of a common upstream string.
+
+   Check policy before [report cache access](../../internal/proxy/proxy.go), [shared verification](../../internal/proxy/report_verification.go), Explore, standalone verification and the [Phase 4 store](../../internal/provider/route.go). The existing keys omit policy revisions. Keep the authority and mapping fixed across requests. Require a restart with fresh caches for a change. Test a same-model format change with two server instances. Warm the first cache, then repeat with verification still in progress on the first instance. The second must verify independently in both cases. A late result from the first cannot publish or evict on the second. Test alias conflicts and unknown routes with zero sends.
+
+   Reassess the ACI gateway report's format selection risk. Document the source of alias and route authority and what remains outside the quote. Apply the [Venice assessment criteria](#attestation-gaps-in-each-phase) to any remaining provider limitation.
+
+   Use three independently tested commits for 1a. Test the route checks against both shapes in 1a.1. Connect dispatch only when all required verifiers for a route are ready. No intermediate commit may authorize a route with a pending required check.
+
+   **1a.2 — Check auxiliary OHTTP data.** Reject malformed, contradictory and ambiguous evidence. Cover `ohttp_attestation` and nullable `ohttp_key_config`. Check the nested algorithm, encodings, Ed25519 signature over the decoded configuration and agreement of both copies when present. This checks consistency only. Reject a changed signature or conflicting copy even when `response_schema` is allowed to fail.
+
+   In the guide distinguish auxiliary signature consistency from attested key custody. Test missing and null fields separately. Historical Venice responses show [neither field](https://github.com/13rac1/teep/blob/f5e5d67c765253c41031dc8012f903fe89fa9a0b/internal/integration/testdata/venice_e2ee-qwen3-5-122b-a10b_20260405_221756/responses/0001_api.venice.ai_api_v1_tee_attestation.body) and [only a flat field](https://github.com/13rac1/teep/blob/b299afbcdb2e7f4d3a332facdec24d48b5f965fd/internal/integration/testdata/venice_e2ee-qwen3-5-122b-a10b_20260424_015841/responses/0001_api.venice.ai_api_v1_tee_attestation.body). Use retired shapes as negative cases. Label constructed null cases separately. Never expose an OHTTP endpoint or accept an auxiliary key as a chat key. If a route requires OHTTP or its applicability is unclear, refuse that route. Record any missing verifier for a served route in an issue. Require full verification before adding support.
+
+   **1a.3 — Verify the manager evidence when enabling dstack.** Fix [Venice parsing](../../internal/provider/venice/venice.go) and compose-manager verification together so recognized evidence cannot disappear between parsing and verification. Use `jsonstrict.Unmarshal` and [nearparse](../../internal/provider/nearparse/auxiliary.go) types.
+
+   Check `gpu_evidence_omitted` against the supplied GPU evidence. Return unknown paths to the caller, preserve action limits and propagate `ComposeManagerAttestation.Bytes()` into `RawAttestation`. Treat `quote`, `vm_config`, `signing_key` and `request_nonce` as optional duplicates only after checking their wire names and consistency. Require `intel_quote`, nested VM configuration, `signing_public_key` and the client nonce.
+
+   Use one applicability rule in [VerifyComposeManager](../../internal/attestation/compose_manager.go) and [composeManagerPending](../../internal/attestation/report.go). Keep `FormatNear` mandatory. Apply the Venice dstack requirement through trusted route policy from registry construction. Other providers also use `FormatDstack`. Do not branch on provider names or require the launcher on every dstack deployment. Present evidence or an authenticated compose that runs `nearaidev/compose-manager-launcher` also requires verification.
+
+   Test removal of both the manager evidence and the launcher indication with `compose_binding` allowed to fail. The route must still require the manager quote, TCB and actions. Keep the Venice defaults and add no actions waiver.
+
+   Pass the binding result from both `internal/proxy/proxy.go` and `internal/verify/verify.go`. Never use unauthenticated compose to exclude required checks. Test missing evidence, quote and measurement mismatch, nonce and action binding, unavailable sources and valid deployments.
+
+   Compare with [NEAR compose-manager](../attestation_gaps/near_compose_manager.md) and `nearai/compose-manager` revision `c6684d61b1f133ad19c8bfe694a65cdf62ed8f7c`. Document the limits of retained actions and the two Qwen local builds. Check which shared identity and weight claims apply to these deployments.
+
+   Require zero probe and proxy chat POSTs for missing or invalid required compose-manager evidence. In 1a update direct report construction in [venice_test.go](../../internal/integration/venice_test.go) and concurrent replay. Capture all required compose source exchanges for a positive replay under normal policy. Test missing source replies as a refusal. The old dstack fixture lacks these exchanges. Do not borrow the NEAR actions waiver.
+5. **1q — Fix contradictory ACI quotes.** [`aciToRaw`](../../internal/provider/aci/aci.go) warns and continues when the top-level `intel_quote` differs from `attestation.evidence.quote`. Reject conflicting echoes before verification even when `response_schema` is allowed to fail. Test matching echoes, conflicting echoes and the canonical report without a top-level echo.
+6. **1b — ACI compatibility schema.** Update [ACI parsing](../../internal/provider/aci/aci.go) and `image_provenance_test.go`. Recognize optional `gpu_evidence_omitted`, `service_capabilities.tee_only` and `attestation.source_provenance.build_output_sha256`.
+
+   Preserve canonical required fields, reject invalid types and conflicting GPU evidence, and test both formats. Never accept a build claim as proof of provenance. Update the ACI gateway assessment for the quote and schema checks in 1q and 1b. Record what the GPU fields establish and check the scope of the hardware binding report.
+7. **1c — Measurements.** Identify the deployed GPU image and reproduce RTMR1 and RTMR2 from official non-development assets per [measurement policy](../measurement_allowlists.md). Use the release-specific tool, such as `mk-image-mr` for dstack-nvidia-0.5.12 or `dstack-mr measure` for 0.5.15. Record the release, tool revision, asset digest and deployment parameters. Keep gateway images separate.
+
+   Update `venice.DefaultMeasurementPolicy` only for reproduced values. Test a mismatch. Leave hardware-specific RTMR0 policy unchanged. Reconcile the dstack integrity report with the independent release checks and any remaining reliance on provider discovery.
+8. **1v — Fix live validation.** Complete these three commits before running the live suite. Update [testing instructions](../transport/testing.md) with each change.
+
+   **1v.1 — Remove inference content from test output.** At the plan baseline, the [shared helpers](../../internal/proxy/integration_common_helpers_test.go) and [Venice tests](../../internal/proxy/integration_venice_test.go) printed response text, snippets, tool values and error bodies. Apply the [metadata allowlist](../sensitive_data.md#allowed-protocol-metadata) to logs, assertion failures and skip messages. With synthetic replies, assert that verbose output contains none of the supplied content or credentials on success, refusal and malformed responses.
+
+   **1v.2 — Preserve live failures.** Replace the retry loop in `E2EEPlaintextToolCalls` with one attempt. Fail on transport, HTTP, body read and decoding errors. Check the chat status and completion before accepting the report in `AttestationReport`. Test these failures with controlled responses and assert no second request. Only a valid completed reply without tool calls can leave tool coverage unavailable. Record that result separately from a pass.
+
+   **1v.3 — Select routes and check their factors.** Update the Venice suite and [report targets](../../Makefile) together. Replace the unapproved Qwen example in [setup](../../README.md), [CLI help](../../cmd/teep/help.go) and [API support](../api_support.md) with a reviewed route. At the plan baseline, the live helpers set `Offline: true` except where the report subtest overrode it. The Venice helpers now use online verification. Use production enforcement for every positive test. Retain explicit TLS-only controls separately.
+
+   Use a reviewed dstack model and a reviewed ACI compatibility model. Use the two Phase 1 command models above as candidates. Confirm their current deployments before each run. Replace the old fixed targets and the default Qwen3.6 success case. Make the model selection explicit in both report targets and the integration suite. After this change, run the following commands in the isolated environment with live authorization.
+
+   ```sh
+   VENICE_E2EE_MODEL=e2ee-glm-5-3-flash make integration-venice
+   VENICE_E2EE_MODEL=e2ee-qwen-2-5-7b-p make integration-venice
+   make report-venice report-venice-aci
+   ```
+
+   Check the expected format independently of the returned fields. For dstack require the model quote, model REPORTDATA and manager checks. For ACI require the gateway quote, gateway REPORTDATA and key custody. Assert the visible allowed failures for the absent model quote and binding. Require actual encrypted response confirmation for the E2EE cases in both client modes. Keep the captured Qwen3.6 and Qwen3.8 local builds as refusal tests with zero chat transmissions. Test the unapproved alias and unavailable GLM ID separately. A changed deployment requires review before replacing a test input.
+9. **1d — Replay and provider guide.** Include minimal redacted fixtures and owning documentation with each preceding fix. Complete coverage in [integration tests](../../internal/integration/venice_aci_test.go).
+
+   Keep historical `venice_aci_2` as evidence of missing GPU data. Expect a failed payload check and allowed skips for the signature and nonce checks. Test invalid GPU evidence separately. Add fresh GPU-present samples and compare gateway identity only within a common key epoch. Preserve signed bytes while removing secrets, account identifiers and inference content.
+
+   Compare each new factor outcome with 1g. Explain changed results by route and evidence, including any remaining allowed failures. Update the ACI deployment assessment and check whether the hardware binding analysis changes. Check the Venice guide and its [provider index](../providers/README.md) entry against the new fixtures. Record in the checkpoint which shared reports cover Venice and whether the evidence warranted a separate assessment. Revisit that decision when the evidence changes.
+
+**Acceptance.** Run the handoff checks, both live commands when authorized and the replay tests. Require no unknown or missing schema fields for current positive samples. Confirm that required evidence cannot become optional through format selection and that an enforced failure prevents inference.
+
+## Phase 2 — Shared verification and ACI E2EE
+
+Start with 2c because gateway TDX checks do not depend on Rekor or a new suite. Complete the independent receipt and admission work before waiting for external evidence. Steps 2e and 2b have separate prerequisites. Review each independently as its evidence becomes available. Neither blocks the other or the independent Phase 3 work. Review the completed changes at the intermediate boundary. Track unavailable proofs separately. Do not delay unrelated implementation for upstream audits or an unpublished derivation proof. Split work into separate pull requests when an open design decision would delay unrelated fixes.
+
+Use separate commits for each approved item. Keep the Venice cooldown change with the two cache paths in Phase 4. Update the affected [gap reports](#attestation-gaps-in-each-phase) and owning guide with each change. In the ACI gateway assessment, reconcile gateway collateral in 2c, receipt coverage in 2r and the checks before dispatch and on each response in 2d.
+
+For 2r and 2e, compare the pinned protocol revision with the revision in the ACI specification audit before changing any protocol claim. Keep the audit's scope explicit.
+
+Reconcile affected factor tables and counts against the code for [#317](https://github.com/13rac1/teep/issues/317) without taking on unrelated documentation.
+
+1. **2c — Gateway TDX, [#310](https://github.com/13rac1/teep/issues/310).** At the plan baseline, `evalGatewayTCBCurrent` and `evalGatewayTCBNotRevoked` returned `NotApplicable` for TDX. Evaluate the gateway's own authenticated Intel PCS collateral, TCB status and PCK revocation independently of model results.
+
+   Follow existing TDX policy for status classification and explicit offline skips. Cover current, outdated and revoked states, absent or invalid collateral, upstream errors and SEV-SNP regression cases. Test blocking under enforcement and accurate reporting under explicit allowed policy.
+
+   Defer separate SEV-SNP revocation work ([#297](https://github.com/13rac1/teep/issues/297)).
+2. **2a — Gateway images, [#275](https://github.com/13rac1/teep/issues/275).** At the baseline, [checkComponentRepoPolicy](../../internal/attestation/report.go) returned early without model repositories. Verify authenticated gateway compose images independently against [gateway policy](../../internal/provider/aci/policy.go).
+
+   Use the complete service list from 1s. Test missing, unlisted and mixed images with and without model repositories, plus dstack without gateway evidence. Report the gateway result independently even when the model factor fails for absent model evidence. Preserve existing enforcement.
+
+   Replay both Phala Cloud captures cited in 2e against the baseline policy. Each lists seven pinned services. `grafana/alloy` and `ghcr.io/phala-network/cvm-log-collector` are absent from the five [gateway entries](../../internal/provider/aci/policy.go). Require visible findings for both before updating policy.
+
+   The [Venice gateway](venice_2026-12-24/README.md#public-build-and-release-evidence) also contains both unlisted images. All five sampled gateway compose strings match the same stable release digest. Only one sample has a teep report that verifies the gateway binding. Neither a repository name nor the release of a compose file proves the signer of each image. Keep both findings pending separate review.
+
+   **2a.1 — Image provenance.** Compare repository names, digests, release manifests and signer evidence. Defer audits of image code and runtime behavior to a separate effort. Neither the audit nor its results are prerequisites for protocol implementation. Preserve unlisted image findings and current enforcement. Never infer signer approval from the presence of a service in a compose file.
+
+   Collect fresh attestation-only captures when authorized. Check affected Venice, Phala Cloud and NanoGPT deployments before expanding their shared list. Restrict a deployment-specific approval to its verified scope. Keep factor promotions in separate pull requests.
+
+   Update `GatewayImages` only for justified entries. In the ACI gateway assessment, distinguish compose binding, repository recognition and signer verification for each affected deployment. Record the limits of `ComposeBindingOnly` and any unconfirmed images. Retain a negative control for an unapproved image and replay before and after the change. Observing an image in a capture does not authorize it. Leave unconfirmed entries unlisted.
+3. **2l — Fix receipt diagnostics before extending receipt use.** At the plan baseline, the [proxy](../../internal/proxy/receipt.go) and [standalone check](../../internal/verify/receipt.go) logged receipt IDs. The [fetcher](../../internal/provider/aci/receipt_fetch.go) included IDs in errors. Keep IDs for protocol lookup and comparison only. Apply the [metadata allowlist](../sensitive_data.md#allowed-protocol-metadata) to explicit fields, wrapped errors, report details and [HTTP diagnostics](../../internal/tlsct/transport.go), including paths and URL errors. Preserve typed failure categories, status, cancellation and generation-specific invalidation.
+
+   Use distinct synthetic IDs in headers and receipts. Assert neither appears in logs or returned diagnostics on success, unknown fields, mismatch, malformed evidence, 404, timeout, cancellation and interrupted streams. Check debug logging and both callers. Update the [transport guide](../transport/README.md).
+4. **2r — Fix shared receipt verification before using probes.** The [proxy](../../internal/proxy/receipt.go) and [standalone verifier](../../internal/verify/receipt.go) call `aci.VerifyReceipt`. Apply the forwarding and serving-attempt requirements for canonical service here for successful aggregator responses. Test both modes with Phala Cloud evidence and update its guide. Keep the documented v2 request-hash limitation separate. Repeat these checks with v2.1 in 2e and with Venice's model mapping before canonical Venice deployment.
+
+   Require the signed forwarding event independently of any rewrite policy. Reproduce only specified transformations using independently known inputs. A known mismatch must fail. If teep lacks the inputs or deterministic serialization rules, report a distinct failed factor for the transformation. Limit any `allow_fail` exception to that factor and the affected deployments. Never waive missing or malformed forwarding evidence, signature, response binding, session or model checks. Exercise an enforced refusal and an allowed finding on the same unreproducible transformation.
+5. **2d — Request outcomes, [#278](https://github.com/13rac1/teep/issues/278).** In `serve`, use the actual authorized request for each applicable exchange check, including enforced checks. Do not send synthetic chats. Keep the result deferred until evidence is available. An unevaluated check cannot count as a pass. Standalone `verify` retains its explicit diagnostic.
+
+   Before sending, enforce every applicable admission requirement, including route and key authentication, protocol support, keyset validity, session pins and transport trust. A failed enforced prerequisite prevents transmission. No exchange result can waive authentication or authorize plaintext.
+
+   Evaluate `e2ee_usable` when processing the encrypted reply. A reply without a required decrypted field cannot confirm usability. Check `aci_receipt_verified` on each applicable successful response, including pinned TLS-only service. Evaluate `aci_request_transformation_verified` separately. Record a failed check when its evidence fails. Distinguish cancellation and incomplete observations from provider failures. Never release unauthenticated ciphertext or plaintext on a decryption error. Preserve mandatory receipt checks, buffered response withholding, stream termination and the [existing drain rules](../transport/README.md).
+
+   Report each failure with its enforcement status. Show allowed failures in the [dashboard](../../internal/proxy/dashboard.go) and log a warning or stronger using only [permitted metadata](../sensitive_data.md). Keep request statistics separate from the existing model and generation summary in cached attestation. Preserve [cancellation and invalidation rules](../transport/README.md). A prior success cannot hide a later failure. Never treat a receipt for one request as proof for another.
+
+   The [registry](../../internal/provider/registry/registry.go) sets the chat paths and the model exclusions. Check the [default lists](../../internal/attestation/report.go) against the effective [configuration](../../internal/config/config.go) before applying a decision.
+
+   | Route | Chat path | Default treatment of `e2ee_usable` | Receipt requirement |
+   | --- | --- | --- | --- |
+   | Venice v1, both formats | `/api/v1/chat/completions` | Allowed | No canonical receipt |
+   | NanoGPT | `/v1/chat/completions` | Allowed | No canonical receipt |
+   | Phala Cloud canonical, including pinned TLS only | `/v1/chat/completions` | Allowed | Verify each actual successful response, including TLS-only requests. |
+   | NearDirect, NearCloud, Chutes and Tinfoil Cloud | `/v1/chat/completions` | Enforced when applicable | No canonical receipt |
+
+   The registry disables Tinfoil Direct before route selection. The table does not establish that a model supports chat. Exclude unsupported endpoints. Metadata requests, including Explore attestation and report reads, must never send inference. Test zero sends for unauthorized requests and invalid prerequisites. A valid request after a metadata cache hit must use its own response for verification.
+
+   Keep the [canonical suite check](../../internal/provider/aci/canonical.go) before encrypted sends in both modes. Test zero sends for unsupported suites. Use both Phala Cloud fixtures for v2.1 selection and authenticated v2-only evidence for v2. Historical v2 outcomes cannot demonstrate v2.1.
+
+   [Shared router evidence](../../internal/provider/route.go) can span models. Scope outcomes to the request, model and authorization generation. Preserve failures in request statistics after eviction. Only the generation in use can be invalidated by its request. Test two models, concurrent success and failure, replacement during a request, cancellation, late stream failures, and allowed and enforced findings in both response modes. Document what clients can receive before final verification.
+
+6. **2e — ACI v2.1.** Use `Dstack-TEE/private-ai-gateway` revision `2b840d6ce5b4a842fa5a0cb8b96daf517c7662b6`, `spec/e2ee-v2.md` §10 and `spec/e2ee-v2-test-vectors.md`. Update `internal/provider/aci` key selection, `internal/e2ee`, proxy and verify together.
+
+   Require v2.1 when the authenticated canonical keyset lists its X25519 suite, even when a v2 key shares its ID. Reject a missing authenticated key when policy requires v2.1. Ignore unsigned version claims for selection.
+
+   Separate the secp256k1 key used in existing custody checks from the X25519 encryption key. Preserve KMS root and app ID verification. In `src/dstack.rs` the gateway receives a KMS signature over the purpose and a secp256k1 counterpart for the X25519 role.
+
+   The [Venice compatibility keyset](venice_2026-12-24/aci/responses/0001_api.venice.ai_api_v1_tee_attestation.body) repeats the X25519 key bytes in the custody entry. The recorded probe used the Venice ECDSA path. Equality of these fields cannot prove the KMS relationship.
+
+   **Required bindings.** Verify the fresh canonical statement over the entire keyset. Select the exact X25519 suite, key ID and public key from that keyset and bind them to the same model, route, lifetime and generation. Preserve the enforced `aci_key_custody` check for the existing secp256k1 key. Independently verify the X25519 role record, the matching advertised public key and the KMS signature chain for `aci.e2ee.x25519.v1` over its secp256k1 counterpart against the accepted root and authenticated application. Reject missing, duplicate, malformed or inconsistent evidence. Compatibility REPORTDATA cannot authorize this selection.
+
+   **Separate derivation check.** The counterpart signature does not establish that the X25519 key derives from the same KMS secret. Report this as a distinct failed factor. Scope any default `allow_fail` to this unavailable relationship on the affected canonical deployments. Test strict refusal with the exception removed. Reject contradictory evidence independently. Never report a custody pass from matching public fields, source inspection or successful decryption. Explain the residual private key exposure in the [KMS assessment](../attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody) and route scope in the [gateway assessment](../attestation_gaps/aci_gateway.md#aci-encryption-suites).
+
+   Both [standard](../../internal/integration/testdata/current/phalacloud_aci/responses/0001_tee.redpill.ai_v1_aci_attestation.body) and [rapid](../../internal/integration/testdata/current/phalacloud_aci_rapid/responses/0001_rapid.inference.phala.com_v1_aci_attestation.body) keysets list v2.1. Their recorded probes used v2. Implement and test with pinned vectors and controlled TLS exchanges while live evidence is unavailable. Require a positive v2.1 exchange for deployment confirmation. Never select v2 on a keyset that requires v2.1.
+
+   Bind the reply key and request body as specified, verify the response and clear ephemeral secrets on every exit. Update [API support](../api_support.md) and [Phala Cloud support](../providers/phalacloud/phalacloud_support.md).
+
+   Ship v2.1 with header selection and `ReceiptRequestHash` in [inference preparation](../../internal/provider/inference.go) and receipt verification in the proxy and [standalone probe](../../internal/verify/tls_inference.go). These paths use `*e2ee.ACIv2Session`. Check the same type assertions in `internal/e2ee/relay.go` and `internal/e2ee/sse.go`. Keep a common session type if it can enforce both suites without ambiguity.
+
+   Carry the authenticated suite and key through authorization, `InferenceInput` and `encryptInference` in the same change. Exercise both suites through canonical Phala Cloud request preparation, using authenticated v2-only evidence for the v2 case. Use real protocol exchanges for the v2.1 checks. Recorded `CapturedE2EE` outcomes cannot establish these results.
+
+   Check every response MAC before releasing that object. Cover invalid SSE lines and changed event order with the pinned vectors and a receipt over the raw stream. Check version-specific headers, session pinning, keyset digest and receipt verification in serve and verify. Preserve the documented Phala Cloud v2 receipt limitations. For v2.1 require a reproducible restored request hash before sending. A generic stream check or a receipt without the request comparison cannot satisfy the v2.1 test.
+
+   Test both suites with request `messages[].reasoning`, `messages[].reasoning_content` and tool-call arguments. Under v2.1 encrypt each defined string at its specified path (§10.5). Preserve the v2 refusal of these free-text inputs before transmission. Assert no clear values on the wire. Cover response refusal text, tool arguments and log probabilities under v2.1. Distinguish [upstream SSE](../../internal/provider/aci/e2ee.go) reassembled for a non-streaming client from an upstream JSON response. Use separate vectors for buffered response verification and claim live buffered support only with an actual buffered exchange.
+7. **2b — Rekor verification.** Implement the following fixes as separate commits. Share the results with [supply-chain caching](supply_chain_caching.md) without adding persistent storage. Update [NEAR verification](../providers/near/near_attestation.md), [image provenance gaps](../attestation_gaps/near_image_provenance.md), [model weight claims](../attestation_gaps/model_weights.md), README_ADVANCED and the affected provider guides. Exercise the same checks in serve, verify and replay.
+
+   The [signed samples](venice_2026-12-24/README.md#public-build-and-release-evidence) include exact DSSE entries for four fresh lookups and historical dstack 0018. Use the other manager and launcher bundles to test selection among multiple candidates. Require the selected entry to match throughout. Never combine the SET or proof of one entry with the envelope of another.
+
+   For each of the nine bundles, compare the decoded payload hash and signature with the DSSE record in its own transparency log entry. Both match in all nine. Hashing the exact `dsseEnvelope` JSON object bytes in the retained bundle reproduces `spec.envelopeHash` only for the two gateway release statements and the private AI launcher. The other six remain incomplete for 2b.2 even where the canonical log entry matches.
+
+   Capture the original envelope bytes from the signing or publication path before any JSON reserialization. Preserve the payload type, signature and certificate with the corresponding entry. Require both recorded hashes to match. Include a test where the payload and signature match but the envelope hash differs.
+
+   In the provenance assessment, distinguish missing capture bytes from evidence the publisher omits. State which signed subject and platform a verifier can establish. Check the separate claim about loaded weights even when image verification succeeds.
+
+   The [log snapshot](venice_2026-12-24/public/rekor-log.json) lists prior trees whose sizes sum to the observed index offsets of 121,904,262 and 4,347,064,786. These sums explain the samples but cannot establish an authenticated ordering. Require trusted metadata for that relationship.
+
+   The pinned [Sigstore entry verifier](https://github.com/sigstore/sigstore-go/blob/v1.2.1/pkg/tlog/entry.go#L468-L517) offers two paths. `VerifyCheckpointAndInclusion` delegates to Rekor Tiles. Its [note parser](https://github.com/sigstore/rekor-tiles/blob/5d098a2b6443/pkg/note/note.go#L194-L196) excludes spaces in the full v1 origin. Its [proof check](https://github.com/sigstore/rekor-tiles/blob/5d098a2b6443/pkg/verify/verify.go#L32-L36) uses the outer index. `VerifyInclusion` uses the proof index, but the [v1 signature check](https://github.com/sigstore/rekor/blob/v1.5.2/pkg/verify/verify.go#L116-L138) does not establish the expected origin or match the signed size to the proof. Neither path establishes the shard order. [Leaf verification](https://github.com/sigstore/sigstore-go/blob/v1.2.1/pkg/verify/certificate.go#L25-L34) needs a trusted observer time and Fulcio authorities. The [DSSE record](https://github.com/sigstore/rekor/blob/v1.5.2/pkg/types/dsse/v0.0.1/entry.go#L342-L350) hashes the submitted envelope bytes. Keep the six incomplete entries unresolved.
+
+   **Evidence required for acceptance.** Implement and test each independent verifier with complete evidence. Leave incomplete cases unresolved. Obtain signed checkpoints, trusted log and shard metadata, historical signing keys and Fulcio chains with validity periods. Collect the signed artifacts and full envelopes for each supported entry type, including the parent index where applicable. Evaluate `tlog.VerifyCheckpointAndInclusion` and `verify.VerifyLeafCertificate` in the pinned `sigstore-go` v1.2.1 and the [Tinfoil trust source](../../internal/provider/tinfoil/sigstore.go) for reusable verification and authenticated root loading. Keep live root retrieval under `tlsct` and replay independent of the network. Do not trust roots supplied by the entry.
+
+   [Venice entry 0017](../../internal/integration/testdata/current/venice_dstack/responses/0017_rekor.sigstore.dev_api_v1_log_entries_retrieve.body) contains DSSE hashes and signatures without the full envelope. Its signed entry timestamp (SET) and proof have different indexes. Preserve both index values when constructing the log entry. In the pinned library, the deprecated `tlog.NewEntry` copies the outer index into the proof. Test the distinct indexes through `tlog.ParseTransparencyLogEntry` before choosing the integration. Confirm the log's shard mapping and the source for complete signed subjects. Block dependent work if the required evidence cannot be obtained. Do not relax checks to retain a passing fixture.
+
+   **Signed shard policy.** [PR #190](https://github.com/13rac1/teep/pull/190)
+   proposes a [signed file with named sections](https://github.com/ai-13rac1/teep/blob/085795a90102b20737cac3988196c313b7e03822/docs/plans/signed_allowlist_updates.md#file-format).
+   Add a required public Rekor v1 section when the updater and the approval
+   process exist. Include the section in the first supported format or
+   require a format change that older readers reject. An optional section
+   that older readers can ignore cannot enforce a restriction. Resolve the [shard order gap](../attestation_gaps/near_image_provenance.md#rekor-v1-shard-order)
+   by identifying who can attest to the order and final sizes and which
+   evidence the publisher must review. Keep the Rekor v2 verification of
+   the update independent of the v1 map it supplies.
+
+   - After verifying the signed file and its version, decode each log key
+     ID and its complete ordered tree list from index zero. Require a
+     positive final size for each closed tree. Only the last tree may
+     omit its size. Refuse nulls, duplicate logs and malformed sections.
+     Use [NewRekorV1ShardMap](../../internal/attestation/rekor_shards.go)
+     before publishing an update. A missing required section rejects the
+     update. An explicitly empty list authorizes no trees.
+   - Use the same accepted policy version for an entire verification.
+     Preserve index presence before converting wire fields to integers.
+     After authenticating the SET and checkpoint, call `CheckPosition`
+     with the authenticated key ID, exact origin, signed tree size and
+     both indexes. Require the same tree size and root in the inclusion
+     proof. Refuse an unknown log or tree. Never substitute the observed
+     order from the log API. Record the policy version and digest for
+     offline replay and invalidate dependent authorizations on withdrawal.
+   - The [bundle tests](../../internal/integration/rekor_shards_test.go)
+     use the observed list only to check the pinned library and arithmetic.
+     They do not supply trusted policy. Test signed updates, rollback,
+     withdrawal and missing policy through both clients when the updater
+     exists. Keep #167 open until checkpoint authentication and enforced
+     position checks both run in production.
+
+   **2b.1 — Fix checkpoint authentication, [#167](https://github.com/13rac1/teep/issues/167).** [`verifyInclusionProof`](../../internal/attestation/rekor.go) uses the supplied root. Verify the checkpoint signature under the trusted key for that log and origin. Match its tree size and root to the proof and verify inclusion of the SET-authenticated entry in that tree. Check the index relationship under the authenticated shard rules. Keep SET and inclusion results distinct. Test a valid sharded entry, wrong log or key, missing or malformed checkpoint, inconsistent position, size or root and an invalid SET.
+
+   **2b.2 — Fix signer authentication, [#164](https://github.com/13rac1/teep/issues/164).** `parseFulcioProvenance` reads identity claims from a parsed certificate. Verify the signing chain against trusted Fulcio roots at the authenticated signing time, including applicable certificate transparency and usage checks. Verify the artifact signature and bind its signed subject to the requested digest before accepting signer identity. For DSSE, verify the complete envelope against its recorded hashes and signature. `NoDSSE` cannot establish this binding. Keep explicitly pinned raw keys distinct from certificate identities.
+
+   Test valid historical certificates, untrusted or expired chains at signing time, incorrect identities, absent envelopes, mismatched subjects and failed retrieval. For a signed OCI index verify the signed index digest, registry content and platform membership before [attributing a result to a child](../../internal/attestation/instances.go).
+
+   **2b.3 — Fix entry selection, [#277](https://github.com/13rac1/teep/issues/277).** Trace entry selection through `classifyRekorEntry` and both signer factors. Require a fully verified signer authorized for that repository and tier. A provider-wide signer match cannot supply a missing component policy. Use the signed index path only after a successful empty direct search. Never turn a failed search or invalid direct evidence into index success.
+
+   A GitHub OIDC issuer alone cannot establish signer identity. Test reordered entries, unlisted repositories, wrong signers, failed lookups and signed parent indexes with valid and invalid platform membership. Preserve the signed index lookup bounds and refusal rules.
+   Reuse [PR #261](https://github.com/13rac1/teep/pull/261) for [index discovery](../../internal/attestation/image_index.go), digest verification, platform membership and [shared lookups](../../internal/attestation/instances.go). Both [serve](../../internal/proxy/proxy.go) and [verify](../../internal/verify/attest.go) already use it. Keep the signed subject digest distinct from the pinned child digest. Apply one authenticated selection rule to direct and parent records. Reorder candidates in tests. Require the same outcome with an unrelated signer before or after the authorized one, and a failure if none is authorized.
+
+   Apply the same verifier to [portable evidence](supply_chain_caching.md#2d-who-may-supply-the-cache). Treat a stored digest association only as a lookup hint. Compare live and replay decisions for incomplete envelopes, wrong subjects and missing trusted checkpoints. Require the same outcomes on cache import when that feature lands.
+
+**Acceptance.** Run the handoff checks and production protocol paths against pinned vectors. Test stripped capabilities, substituted reply keys, modified clear fields, missing encryption confirmation, encrypted tool arguments ([#240](https://github.com/13rac1/teep/issues/240)), reasoning, streams and errors. Keep refusing unprotected free text in tool definitions, functions, prediction, JSON schemas, message `function_call`, `refusal` and `audio` before sending request bytes.
+
+Body integrity does not provide confidentiality. Prove that no failure triggers a weaker protocol, plaintext, or an unauthorized retry. Report the limits of what the receipt proves about backend sampling ([#311](https://github.com/13rac1/teep/issues/311)).
+
+## Phase 3 — Gateway compose policy and publication checks
+
+Use [GatewaySources](../../internal/attestation/gateway_template.go) and update [measurement policy](../measurement_allowlists.md) and [ACI gaps](../attestation_gaps/aci_gateway.md) with each fix. Separate OS measurement reproduction from source publication, branch ancestry and the identity of the running binary. Check the dstack integrity assessment against the release evidence. Preserve shared verification under the owner's shutdown signal and timeout.
+
+1. **3a — [#281](https://github.com/13rac1/teep/issues/281).** `checkGatewayOS` checks MRTD, RTMR1 and RTMR2. When `gateway_compose_template_allow` applies, also require a configured MRSEAM policy and membership. Test missing, mismatched and matching values. Refuse disallowed measurements before a GitHub request.
+2. **3b — [#284](https://github.com/13rac1/teep/issues/284).** Replace the ambiguous `HEAD` comparison in `askGitHub` with an explicit branch reference from trusted verifier policy. Verify how the API resolves the reference.
+
+   Test a tag or branch named `HEAD`, absent branch and valid publication. Update `gatewayComposeRuleDetail` in `internal/attestation/report.go` and test that it names the branch actually checked.
+
+   **Point of discussion.** Identify the trusted release branch for each supported repository from its release policy and verify it against dated branch and commit references. Establish whether the supported repository needs a configurable branch. Avoid a new setting if a fixed trusted branch suffices. If branch can vary, include it in cache and shared work identity and reject invalid configuration at startup.
+3. **3c — [#285](https://github.com/13rac1/teep/issues/285).** Prove both that the configured minimum is an ancestor of the candidate and that the candidate is an ancestor of the selected branch tip. Accept equality in either comparison.
+
+   The [public comparisons](venice_2026-12-24/public/compare.json) resolved `refs/heads/main` to `9ebe13874cc1a7a5ecce568919134e71fa2e6b79`. The sampled gateway commit was 61 commits behind. The [release workflow](https://github.com/Dstack-TEE/private-ai-gateway/blob/a4b52d3838054dd913fc31648904c03d979491e0/.github/workflows/gateway-release.yml#L18-L20) also accepts release tags. Confirm trusted ancestry separately.
+
+   The 117-commit comparison used 1,858,788 bytes without pagination. Page one with `per_page=1` still used 1,258,754 bytes and listed 289 files. Page two used 15,841 bytes and omitted the files. Pagination alone cannot guarantee the current 1 MiB bound. Repeat short, long and divergent comparisons through the production client and verify completeness and credential requirements. Select a bounded proof supported by the API. Reject incomplete, malformed, divergent and oversized results.
+
+   Test long histories and missing ancestors. Existence alone proves neither relation.
+4. **3d — [#287](https://github.com/13rac1/teep/issues/287).** Add `internal/integration` coverage under `-race` using TLS test servers. Exercise configured templates through verification, shared first requests, cancellation of one waiter, owner shutdown, unrelated callers, confirmation and refusal expiry, ordinary 403 responses, actual rate limits and recovery.
+
+   Count requests. Prove a refused or interrupted check cannot publish an authorization and cached confirmation cannot authorize another scope. Update [transport tests](../transport/testing.md).
+
+**Point of discussion — [#312](https://github.com/13rac1/teep/issues/312).** Distinct commits can exhaust the shared GitHub quota despite coalescing. Assess observed demand, existing confirmation and refusal caches, rate-limit headers and the impact on other users of the same address. Defer any new cap until justified.
+
+If adopted, account for actual outbound requests inside the shared operation and test independent progress and recovery. Never treat quota exhaustion as successful verification.
+
+### Intermediate integration boundary
+
+Review Phases 1–3 from `8c95fb7f` with all unsquashed fixes, source callers, prior findings and owning documents. Review the implemented parts of 2b and 2e. Track incomplete Rekor checks in #164, #167 and #277 and unavailable deployment evidence in 2e and 5. Allow independent Phase 4 work after review while unsupported routes remain refused. Do not cache a stronger result than fresh verification provides. Require `make check`, the focused replay and race tests and authorized `make integration` coverage. Resolve material findings before proceeding.
+
+At **both integration boundaries**, require an independent [technical review](../workflows/review.md#documentation-and-plan-review) of the affected guides and [gap reports](#attestation-gaps-in-each-phase). Trace each changed teep claim to the file and function and each deployment or protocol claim to a dated capture or pinned revision. Check the attacker, gain, control and residual risk for each impact. Reconcile factor outcomes with reports, defaults and explicit overrides. Check that blocked work and missing coverage remain visible. Record the reviewed documents, evidence and remaining limits in the boundary checkpoint. Resolve unsupported claims and missing findings before proceeding.
+
+Apply the [boundary workflow](../workflows/review.md) at both boundaries. Squash only local unpublished fixups after review converges, check empty `git diff <pre-squash-HEAD> HEAD`, rerun invalidated checks and independently review the resulting commits if squashed. Record final SHAs and evidence in the checkpoints.
+
+### Shared NEAR v4 investigation
+
+**Relay authorization.** Keep a fixed [route mapping](../providers/venice/venice_support.md#sealed-chat-through-near) per server. Distinguish
+the protocol, signing suite and key mode before lookup. Bind the selected
+key to its verified replica set and lifetime. Do not reuse a v1
+authorization for a sealed request. Scope failures to the provider,
+route, protocol and key generation. Apply the [transport rules](../transport/README.md)
+to connection reuse. Never share credentials across providers.
+
+**First deployment.** [Native NEAR Cloud](../api_support.md#nearcloud-sealed-chat) selects Ed25519 sealed chat explicitly per
+model. Qwen3 VL passed the live comparison. Keep NEAR v3 and
+Venice v1 as defaults. Refuse unsupported selections and never retry
+with a different protocol. Share the envelope and response checks.
+Keep gateway measurements and TLS identity checks specific to each
+route. Verify every report, including reports from proxies on the same VM.
+Keep the common model key and instance event checks. The [local builds](venice_2026-12-25/README.md#additional-venice-v4-routes)
+fail `compose_manager_actions`. Only Venice sealed routes add this
+exception to the Venice defaults. Native TLS checks and v1 defaults stay
+in force.
+
+On 26 December 2026, standalone verification passed sealed text chat
+on these Venice IDs. All four reported `compose_manager_actions` as
+an allowed failure.
+
+- `e2ee-qwen3-6-35b-a3b`
+- `e2ee-qwen3-8-27b`
+- `e2ee-deepseek-v4-1-flash-1017`
+- `e2ee-deepseek-v4-1-flash-1017-abliterated`
+
+The initial GLM Flash probe stopped on a repeated instance ID before inference.
+The proxy completed buffered and streaming text chat on
+`e2ee-qwen3-8-27b`. Two streaming tests with a 64-token limit
+returned incomplete replies. Both modes met the same completion checks
+with 256 tokens. These 26 December observations remain independently
+unverified pending a redacted capture at the final integration checkpoint.
+The [public fixture](../../internal/provider/venice/testdata/near-v4.json.gz)
+covers attestation only. The [metadata decoder](../../internal/provider/venice/relay_metadata.go)
+rejects null values at every depth in Venice verification claims.
+The separate [tool comparison](venice_2026-12-26/README.md#sealed-tool-delivery)
+observed calls through the four routes. Neither comparison demonstrates
+a signed receipt or support across the fleet.
+
+| Behavior | Reference implementation | Route evidence |
+| --- | --- | --- |
+| Shared test data | The [SDK vectors](https://github.com/nearai/inference-sdk/blob/d47ac6cbdf915a7aa9091e41c0a33384548324bf/test-fixtures/e2ee-v4.json) and [proxy vectors](https://github.com/nearai/inference-proxy/blob/90369069c17ed643dabe7091c280746721551343/tests/fixtures/e2ee-v4.json) match byte for byte for ECDSA and Ed25519. | These vectors test the protocol. They do not identify a deployed key or establish which replicas serve a route. |
+| Request | The [SDK](https://github.com/nearai/inference-sdk/blob/d47ac6cbdf915a7aa9091e41c0a33384548324bf/go/e2ee_v4.go#L127-L146) authenticates the suite, reply key, endpoint path, outer model and stream flag. The sealed frame contains a timestamp, a separate 16-byte nonce and the request JSON. | Confirm the authenticated path and model across each relay. The chat path suffix does not bind the authority. |
+| Streaming | The [SDK reader](https://github.com/nearai/inference-sdk/blob/d47ac6cbdf915a7aa9091e41c0a33384548324bf/go/e2ee_v4.go#L629) checks event order and the encrypted end count before completion. An abort fails the stream. | Venice Qwen3.8 completed a live stream. Teep does not authenticate a receipt. |
+| Forwarding | The [reference proxy](https://github.com/nearai/inference-proxy/blob/90369069c17ed643dabe7091c280746721551343/src/routes/chat.rs#L128-L190) can change cache isolation and tool arguments after decryption. | A hash of the sealed request cannot establish the bytes sent to the engine. Verify the forwarded bytes separately or record the gap. |
+
+| Candidate | Evidence and next check |
+| --- | --- |
+| Venice | Five dstack routes advertise `near-v4` alongside `v1`. The [controlled GLM comparison](venice_2026-12-25/README.md#glm-protocol-comparison) returned mixed gateway and model evidence above the original 1 MiB limit. The [signed model keys](venice_2026-12-25/README.md#near-identities-and-quote-bindings) match the layout without TLS binding. The five reports repeat two instance IDs. No gateway or model TLS fingerprint appeared even when requested. The [migration guide](https://docs.venice.ai/guides/features/e2ee-migration.md) specifies the relay headers and upstream model. Preserve the NEAR TLS requirements. |
+| NEAR Cloud and Direct | Compare the [SDK](https://docs.near.ai/cloud/inference-sdk/index), [Cloud envelope checks](https://github.com/nearai/cloud-api/blob/b4b9b804d6f2f6a97336c12a3888b1e5e3be214d/crates/api/src/routes/common.rs#L177) and [gateway gaps](../attestation_gaps/near_gateway_integrity.md). Teep defaults to [v3 field encryption](../api_support.md). Establish v4 support, endpoint access, replica coverage and key modes separately for each route. |
+| Phala Cloud and other relays | [Phala documents ACI](https://docs.phala.com/phala-cloud/confidential-ai/confidential-model/how-it-works) for its inference service. The [Phala Cloud captures](../providers/phalacloud/phalacloud_support.md#tls-and-e2ee) identify canonical ACI suites. They do not establish NEAR v4 forwarding. Require a documented route, protocol selection, attested model key and matching response before adding any relay. A model name, OHTTP key, signing algorithm or shared upstream supplier is insufficient. |
+
+1. Record the authority, external and attested model IDs, version, signing algorithm, endpoint, client nonce, gateway evidence, model batch and key lifetime for each candidate. Compare one variable at a time. Check all required replicas, key custody and the binding between the selected key and the verified batch. Reuse [NEAR evidence parsing](../../internal/provider/nearparse/) where the fields agree. Reject missing evidence and ambiguous selection before sending. Use offline fixtures or explicitly authorized probes only.
+2. Compare the [Go reference](https://github.com/nearai/inference-sdk/blob/d47ac6cbdf915a7aa9091e41c0a33384548324bf/go/e2ee_v4.go) with each route. Check the authenticated endpoint path, outer model and stream flag, reply key, request nonce, padding, allowed clear metadata and encrypted end marker. Compare buffered and streamed responses, tool arguments in both directions, and model and gateway receipts over the exact bytes. Identify any permitted transformations and record unverifiable steps as gaps. Verify the stale-key rejection and replay contract independently of invalidation.
+3. Use the same vectors for each proposed adapter. Include changed paths, substituted keys, mixed batches, altered ciphertext, missing or reordered frames, truncated streams, receipt mismatches and concurrent routes. Require zero unauthorized sends, no unverified output, no downgrade and no cross-route reuse. Document which operators can see each field and which evidence remains unavailable.
+4. Record each behavior as shared, route-specific or unconfirmed. If implementations agree, reuse the sealed request and response implementation under [E2EE](../../internal/e2ee/) and common verification for identical evidence and receipts. Select capabilities at [construction](../../internal/provider/registry/registry.go). Keep only demonstrated differences such as discovery paths, headers and routing identifiers in adapters. Obtain design review before implementation. Do not add a Venice-only copy or infer compatibility from a successful chat.
+
+For ACI, reuse [canonical verification](../../internal/provider/aci/canonical.go)
+and session and receipt handling only where authenticated evidence supplies
+the required bindings. Keep Venice compatibility evidence separate. Defer
+Venice-specific canonical integration until [Phase 5](#phase-5--canonical-venice-aci1-service)
+has the service evidence. Neither protocol substitutes for the other.
+
+## Phase 4 — Authorization reuse and request outcomes
+
+The [registry](../../internal/provider/registry/registry.go) selects
+`AuthorizationKeyVenice` without TLS binding. Encrypted requests use the
+[authorization store](../../internal/proxy/authorized_route.go) to publish
+the verified key, report, route and validity as one generation.
+Explicit E2EE opt-out retains [shared report verification](../../internal/proxy/report_verification.go).
+
+Update the Venice guide and [retry](../transport/retries.md) and [testing](../transport/testing.md) references with each change. In 4b check the gap reports for claims about freshness, key rotation and workload changes during authorization reuse. Keep cache behavior and 4c quota handling in the transport and provider guides.
+
+1. **4a — Request policy before migration.** Preserve one Venice inference attempt and one standalone probe. The [authorized path](../../internal/proxy/authorized_inference.go) can retry connection failures and recognized rejections.
+
+   Keep permission to replay separate from invalidation in `authorizedRoundtrip`, `authorizedAttempt` and [KeyRejection](../../internal/provider/key_rejection.go). For [#151](https://github.com/13rac1/teep/issues/151), accept only documented rejection types for the actual route. Do not infer key rejection from status alone or error prose.
+
+   Invalidate only the used generation on a recognized rejection, decryption failure or unchecked 2xx other than 200. Require fresh verification for subsequent use. Test one attempt even before response headers, encrypted streams, non-streaming replies, malformed rejections, redirects and late failures after replacement.
+2. **4b — Admission and dispatch.** At the baseline the registry sets `AuthorizationKeyNone`. Select an explicit key kind for Venice and test `validateAuthorizationKey`.
+
+   Start with `AuthorizationKey`, `UsesTLSBinding`, E2EE configuration and immutable route data. At the revision baseline Venice has neither a static route nor a resolver. Reuse the route decision from 1a. Keep the 1a.1 startup mapping and fresh-cache restart requirement. Repeat the same-model transition tests against the store and its shared operations. Test [route resolution](../../internal/proxy/route.go) and standalone selection against the configured authority.
+
+   **Point of discussion.** Add a separate `AuthorizationScope` only if these cannot express key-only admission without ambiguity. Register any new capability for every provider with registry tests and lint coverage. Follow [#321](https://github.com/13rac1/teep/issues/321) even where the linter misses indirect name comparisons.
+
+   Select the verifier, key type and encryptor consistently in serve and verify. Both current Venice formats use the custom encryptor. Introduce distinct protocol selection only when canonical support requires it.
+
+   In `newAuthorization` and `loadAuthorization` require an authenticated encryption key and enabled E2EE for key-only admission. Keep explicit Venice `e2ee = false` on the report cache. Never admit unbound plaintext or select a client by testing for a missing identity.
+
+   Require the pinned client and valid SPKI for TLS-bound routes, including routes that also use E2EE. Retain pooled TLS with CT for key-only Venice.
+
+   Preserve the one-hour `AttestationCacheTTL` bound for dstack and compatibility responses. A compatibility `not_after` can shorten this interval but cannot extend it because REPORTDATA binds only the signing address and nonce. Reject absent or invalid required expiry.
+
+   Enforce canonical key expiry before new requests without interrupting valid streams.
+
+   Update `endpointHandler`, `handleReport`, `handleExploreAttest`, snapshots, diagnostics, `verify.Run` and `testStandaloneInference`. Keep `Pinned`, authority filtering for pinned routes and TLS guarantees separate from store admission. Preserve [Explore confirmation](../../internal/proxy/explore.go) from the request outcome per [PR 316](https://github.com/13rac1/teep/pull/316).
+
+   Use the same admission decision in `runEvidence`, `evidenceVerifier.report`, `evidenceE2EEOutcome` and standalone probe dispatch. Route selection, NRAS admission and `E2EEConfigured` must work independently of `UsesTLSBinding`. Repeat the 1t transport tests and 1p refusal and single-probe tests for the migrated path.
+
+   Require actual decrypted fields for confirmation. Never present successful decryption as proof of response origin. Keep diagnostics within the metadata allowlist.
+3. **4c — Attestation HTTP 429.** Carry a validated `Retry-After` through attestation failure handling. Reuse the negative cache for provider and model in `verifyReportShared` and evidence scope in [loadAuthorization](../../internal/proxy/authorized_route.go).
+
+   **Decision.** Use the [bounded delay](../transport/retries.md#venice-attestation-cooldown) in both existing scopes. No verified production response establishes a wider quota or a recovery interval. The [Venice migration guide](https://docs.venice.ai/guides/features/e2ee-migration.md) describes an attestation quota of ten requests per minute per IP. Confirm which paths share the quota before changing cache scope. Compare the [30-second negative cache](../../internal/proxy/proxy.go) and attestation retries with the documented quota scope, dated 429 headers and recovery times. Distinguish account-wide limits from model limits before changing those bounds. Prevent an untrusted reply from disabling protection or extending refusal indefinitely. Keep the current failure policy for absent or invalid hints.
+
+   Test seconds, HTTP dates, past and excessive values, overflow, concurrent misses, expiration and unrelated progress. Do not retry inference or extend key lifetime.
+
+**Acceptance.** Exercise simultaneous dstack and compatibility requests under `-race`. Test cancellation, approval withdrawal, NRAS rechecks before publication, expiry, eviction, replacement, missing SPKI, unsupported endpoints and explicit E2EE opt-out. Check `/v1/tee/report`, Explore and verify for consistent results.
+
+Assert no cross-model key reuse, stale publication, duplicate inference or invalidation of another generation. Check connection setup failures, progressing and stalled streams and unrelated models independently.
+
+## Phase 5 — Canonical Venice ACI/1 service
+
+### Compatibility key pins
+
+**Decision.** Keep the v1 route. A different URL alone cannot establish
+v2.1 support. A documented Venice endpoint could supply the required
+[canonical statement](../../internal/provider/aci/canonical.go) if it
+binds the complete keyset digest and a fresh client nonce. Establish that
+binding before testing an encrypted v2.1 chat. Then verify session selection
+and the signed receipt through the relay.
+
+The [Qwen capture](venice_2026-12-24/aci/) and the four ACI responses
+in the [initial survey](venice_2026-12-24/survey/) contain the same
+declared keyset digest, secp256k1 key, both X25519 entries and Ed25519
+receipt key. These values do not distinguish models. Neither the
+[stable](../../internal/integration/testdata/current/phalacloud_aci/)
+nor the [rapid](../../internal/integration/testdata/current/phalacloud_aci_rapid/)
+canonical fixture supplies a matching keyset or v2.1 public key.
+
+For Qwen, the [Venice binding](../../internal/provider/venice/reportdata.go)
+checks the secp256k1 address and client nonce in the signed quote. The
+quote does not match the canonical statement over the recomputed keyset
+digest and that nonce. The [keyset verifier](../../internal/provider/aci/keyset.go)
+checks the secp256k1 custody chain. The separate [X25519 role signature](../attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody)
+covers a secp256k1 counterpart. Copying the advertised X25519 key into
+local policy could detect later changes but cannot authenticate the
+original key. [Key admission](../../internal/attestation/report.go)
+therefore supplies no v2.1 key. No v2.1 chat was sent.
+
+**Unverified live observations, 25 December 2026.** Two public Qwen
+attestation GETs to the documented endpoint returned HTTP 200. Each used
+a fresh nonce. Both passed the offline quote signature, certificate chain,
+Venice binding and keyset checks. Neither matched the canonical statement.
+Both digests differed from the December 24 Qwen capture. The second
+response retained all four public key entries by algorithm and value
+but had a different `not_after`. Pinning the captured digest would reject
+that response. These checks did not establish a key rotation schedule
+or verify live revocation status. Add redacted captures at deployment
+confirmation before relying on these observations.
+
+### Independent operator pins
+
+**Decision.** Keep the [gateway identity pairs](../../internal/provider/aci/keyset.go)
+and [measurement policy](../measurement_allowlists.md#gateway-policy).
+The [route configuration](../../internal/config/venice_routes.go) selects
+a model, alias, protocol and format. Neither it nor the measurement
+policy selects an independently authenticated X25519 key. Do not import
+one from the survey or make a successful probe a trust decision.
+
+An independent pin could restrict which authenticated v2.1 key an
+operator accepts. No independent source for such an approval has been
+established. Before adding a pin, identify the approver, how the
+operator authenticates the approval, its validity period and the
+rotation and withdrawal procedure. [PR 190](https://github.com/13rac1/teep/pull/190)
+discusses [signed distribution and gateway identities](https://github.com/13rac1/teep/blob/085795a90102b20737cac3988196c313b7e03822/docs/plans/signed_allowlist_updates.md#L409-L423).
+A distribution signature alone cannot establish the [KMS relationship](../attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody).
+
+For a future policy, bind the provider, authority, model and upstream
+alias to the exact suite, key ID, public key and validity interval.
+Check the X25519 purpose, secp256k1 counterpart and actual verified KMS
+root and application pair together. [`verifyCanonicalSelection`](../../internal/provider/aci/keyset.go)
+checks the role chain but does not retain its recovered root. Compare
+that result before discarding it or retain it as verified evidence.
+Refuse an expired, absent or conflicting required pin before sending.
+Require a fresh authorization on policy change. Never select v2 or a
+compatibility route to satisfy a v2.1 pin.
+
+Keep operator approval separate from `aci_keyset_binding` and
+`aci_x25519_derivation`. The [suite check](../../internal/attestation/report.go)
+currently requires an explicit exception for the failed derivation check.
+Revisit that condition only if a trusted authority proves the derivation.
+An operator pin cannot replace session selection or a signed receipt.
+
+### Current acceptance
+
+1. **5a — Compatibility reporting.** Serve the authenticated secp256k1
+   routes under default policy. Report missing session and host evidence
+   as allowed failures for both compatibility variants. Record receipt and
+   forwarded request failures separately on completed exchanges. Keep
+   them pending without activity. Refuse before sending when an operator
+   requires evidence that this protocol cannot supply.
+2. **5b — Independent evidence.** Compare fresh public gateway statements
+   with Venice evidence. Document which claims each signature covers.
+   Do not add a network dependency or trust an advertised key on first use.
+3. **5c — Interoperability.** Test encrypted buffered and streaming chat
+   for both report models. Verify strict refusal, replay and isolation.
+4. **5d — Demonstration.** Document how to reproduce the findings with
+   default verification and user traffic. Audit the guides and gap reports.
+
+These checks complete the current scope even if Venice never supplies a
+canonical route. Keep missing proof visible under `allow_fail`. A failed
+factor cannot supply a key for encryption.
+
+### Public gateway comparison
+
+**Unverified live observations, 25 December 2026, 17:50 UTC.** Concurrent
+public GETs used distinct client nonces for Venice Qwen and the
+[Phala gateways](../providers/phalacloud/phalacloud_support.md)
+`tee.redpill.ai` and `inference.phala.com`. Both gateway reports included
+`ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm` alongside v2.1.
+[Canonical selection](../../internal/provider/aci/canonical.go) checks
+the OHTTP entries and requires v2.1 for this combination. A separate diagnostic decoded the statements without
+selecting a suite. It checked offline quote signatures and certificate
+chains, nonce bindings, event log replay and the two gateway TLS keys.
+Both signed statements bound the digest that Venice advertised. Expiry,
+v2.1 and receipt keys and IDs matched. Venice bound the secp256k1 address
+and nonce. No check authorized a session or sent inference traffic.
+
+The [18:08 UTC samples](../attestation_gaps/aci_gateway.md#aci-encryption-suites)
+repeat the signed statement comparison. Run
+`go test -race -count=1 -run '^TestPublicACIStatementComparison$' ./internal/provider/aci`.
+The extracts omit TLS peer data and event logs. Before using a
+second authority, establish a trusted route mapping and verify full
+policy, custody, lifetime and suite selection. A matching sample does
+not prove session selection, receipt delivery or future key equality.
+
+### Service evidence
+
+The following requirements apply only to future canonical deployment.
+
+**Deployment requires Venice evidence.** Reuse the shared ACI path. Defer Venice-specific implementation until the service requirements below are confirmed. Keep unconfirmed routes unavailable. On 2026-12-24 the [Venice TEE guide](https://docs.venice.ai/guides/features/tee-e2ee-models) documented `https://api.venice.ai/api/v1/tee/attestation` with model and nonce. The Phase 1 survey confirmed this endpoint. Requests with fresh nonces to `/api/v1/aci/attestation` and `/v1/aci/attestation` on the same authority both returned HTTP 404. Public GETs with fresh nonces on 25 December 2026 returned the same statuses.
+
+The 404 observations have no committed capture and remain unverified. At deployment confirmation, retain the documented authority, method, path, time and status with fresh evidence. The earlier checks cover only those paths on that host. They do not establish a domain change or exclude a separate canonical service. Do not send credentials to an inferred hostname. Record observed service behavior in the provider guide and missing verification guarantees in the relevant attestation gap report.
+
+Require a documented service authority, trusted model-to-format mapping and redacted captures of canonical evidence, v2.1 forwarding, session selection and receipts. Verify them against `spec/aci.md` and `spec/e2ee-v2.md` at the Phase 2 reference revision. Keep current compatibility support until an explicit deployment change.
+
+Never probe and downgrade at runtime.
+
+1. **Session verification.** Assess [#302](https://github.com/13rac1/teep/issues/302) before sharing [ACI session handling](../../internal/provider/aci/session.go) across providers. Reject malformed lists in full.
+
+   **Session assessment.** [Issue 302](https://github.com/13rac1/teep/issues/302) reports mixed Phala Cloud lists with a `proxy_image_sha256` binding. The [parser](../../internal/provider/aci/session.go) rejects an unknown binding and propagates the entry error to the list. The issue proposes refusing only the affected entry. It does not supply the extension specification or establish independent selection for Venice.
+
+   **Point of discussion.** The pinned ACI specification (§8.2 and Appendix B) treats unknown binding types as unenforceable. Obtain the extension specification and mixed session captures. Distinguish multiple binding alternatives within one session from separately selectable sessions. Determine whether teep can refuse the whole affected session while independently proving other sessions. Preserve the existing refusal until resolved. Never discard an entry silently or select an unsupported binding.
+
+   Check [#303](https://github.com/13rac1/teep/issues/303) separately if Venice publishes that verifier type. Require full verification for each evidence type added. [PR 306](https://github.com/13rac1/teep/pull/306) resolved [#301](https://github.com/13rac1/teep/issues/301) for Phala Cloud.
+
+   Do not copy its `aci_session_host_attested` waiver. In the ACI gateway assessment, distinguish session evidence from a fresh client challenge to the serving host. Check which GPU and host binding claims the selected sessions support.
+2. **Canonical route and receipts.** Enable the complete path in one coherent change. Bind the canonical keyset digest and client nonce through `ParseCanonical` and `StatementReportDataVerifier`.
+
+   Require v2.1 and enforce the authenticated keyset lifetime. Reject a canonical route with `e2ee = false` before dispatch. Phase 4b's report-cache opt-out applies only to the earlier formats. Retain dstack for its designated routes. Scope `RouterEvidence` and `ACISessions` behavior to the immutable route.
+
+   Keep authorizations model-specific unless the protocol proves which gateway evidence is safe to share. Never share model sessions, results or receipts.
+
+   Treat upstream session evidence as a snapshot. Verify its own nonce binding without attributing the client's fresh gateway challenge to the upstream host. Verify sessions, pin the accepted set through `provider.aci_session_ids` and check actual use in the signed receipt. Use the route's authorized client in [receipt retrieval](../../internal/proxy/receipt.go). Require the matching model, keyset, request and response bindings.
+
+   [Receipt verification](../../internal/provider/aci/receipt.go) compares the top-level model and checks the cited session and its time. It requires `upstream.verified.model_id` to equal the requested model. No alternate Venice mapping is trusted. Obtain the provider's alias rules and establish a trusted mapping between the requested model, accepted session and upstream identifier before enabling the route. Do not assume the identifiers are identical.
+
+   Require the signed `request.forwarded` event for successful aggregated requests (ACI §§7.4–7.5). A refusal before dispatch has no such event. Compare the received and forwarded hashes and document which rewrites the route permits. A difference alone does not identify what changed. Apply the separate transformation policy in 2r. Refuse a known mismatch or an enforced failure. Test missing forwarding evidence, permitted rewrites and refusals in both response modes.
+
+   ACI §7.5 permits several attempts. Require the signed evidence to identify the attempt that served the response. Its required, verified event must bind the model and pinned session together, with the session valid at `served_at`. Reject ambiguous or contradictory results. Test mixed successes and failures in both orders and ensure separate events cannot jointly satisfy the check.
+
+   Test a valid alias, an unknown alias and a correctly signed receipt with the expected top-level model but a different upstream model. Reject a missing or inconsistent binding. Record what remains a gateway assertion in [ACI gaps](../attestation_gaps/aci_gateway.md). Revisit the Venice assessment decision for alias and relay limits. Distinguish the signed model identifier from proof of the loaded weights.
+
+   Replay the Phase 2e header, request hash and receipt tests with canonical Venice evidence in serve and verify. Require refusal before transmission if teep cannot reproduce the expected request hash.
+
+   Reject a missing TLS identity wherever TLS binding applies.
+3. **Documentation audit for current and future routes.** Reconcile [API support](../api_support.md), the Venice guide, README files and all affected [gap reports](#attestation-gaps-in-each-phase) against source and fixtures. Compare dstack, compatibility and canonical results separately. Record default refusal separately from the two allowed echo failures under the explicit test policy below. Keep deployment and specification claims consistent with their cited revisions.
+
+   For [#311](https://github.com/13rac1/teep/issues/311) distinguish the forwarded body hash from the sampling values applied by a backend. For [#317](https://github.com/13rac1/teep/issues/317) check affected factor names, counts, scope and defaults.
+
+### Phase 5 validation with explicit configuration
+
+A canonical report has no nonce echo. [Both echo checks](../../internal/attestation/report.go) fail even when the [canonical statement](../../internal/provider/aci/canonical.go) binds the client nonce and keyset. Venice enforces both by default. Keep these defaults. Enable a canonical route only after demonstrating both default refusal and success under the following explicit operator policy.
+
+- **Default controls.** With no TOML override, check that both `nonce_match` and `gateway_nonce_match` fail and block canonical service. Assert zero synthetic and user inference POSTs and no authorization publication. Run dstack and compatibility controls in separate processes with their normal policies. Test missing and mismatched required echoes.
+- **Configured test.** Use a private test environment with fresh caches and only the test caller able to reach the listener, including Explore. Limit inputs to a trusted canonical authority and exact model. Use a private TOML file with `[providers.venice]`, `api_key_env = "VENICE_API_KEY"` and `e2ee = true`. Set `allow_fail` to the full reviewed canonical list plus only `nonce_match` and `gateway_nonce_match`. Check the exact list against the running revision. If the X25519 derivation proof is unavailable, include the separate 2e exception in that canonical list. Assert a visible failed derivation factor. Repeat without that exception and require refusal before inference or publication. Never extend the exception to the mandatory signature chain or key binding. Include a credential-free example and the risks in the Venice guide.
+- **Scope.** [`MergedAllowFail`](../../internal/config/config.go) replaces the defaults for every Venice format. Both ACI variants use `FormatACI1`. Never use this override for mixed traffic. Isolation limits test inputs only. A production deployment needs a trusted canonical-only route restriction before using this list. Keep the earlier formats on their own defaults.
+- **Required evidence.** Keep both echo failures visible. Require successful gateway quote and client-nonce REPORTDATA verification, the mandatory key bindings in 2e, a separate derivation result, host-attested sessions, actual v2.1 decryption and a matching receipt. Enforce TLS identity wherever required. Test a wrong nonce in the signed statement, a substituted keyset, missing host evidence and invalid custody with the same TOML. Require refusal before inference or publication. Test receipt failures separately after transmission.
+
+After deployment confirmation and live authorization, set `TEEP_CONFIG` to that file and `VENICE_CANONICAL_MODEL` to the confirmed model. Run both commands with the same environment.
+
+```sh
+go run ./cmd/teep verify venice --model "$VENICE_CANONICAL_MODEL"
+go run ./cmd/teep serve
+```
+
+Exercise streaming and non-streaming synthetic chat through the isolated server. Record the effective policy, route, redacted captures and factor outcomes separately from default runs. Use production configuration loading in integration tests. Do not inject waivers in helpers or set `--force` or `--offline`. Clear the override before broader checks. Report configured success and default refusal separately at the final boundary. Neither a default change nor a repository rule change is required for this acceptance.
+
+**Additional canonical acceptance.** Require replay and authorized live integration for canonical and dstack routes. Test host-attested success, gateway-only refusal, missing sessions, malformed bindings, key substitution, downgrade attempts, missing request hash, receipt mismatch and failure for both streaming modes. Interleave models under `-race` and prove that one model cannot use another model's sessions or receipt.
+
+Preserve the single-attempt policy.
+
+## Final integration and plan removal
+
+Review Phases 4–5 and all fixes under the [same boundary procedure](#intermediate-integration-boundary) as Phases 1–3. Repeat the independent gap review, including earlier claims affected by reuse or canonical service. Require `make check`, applicable integration and report evidence, and no unresolved material findings. If current compatibility service remains blocked, keep the plan active or explicitly agree on a narrower scope and preserve outstanding work in a separate active plan.
+
+Never mark unavailable checks as passed.
+
+Keep this plan through validation and user review. Run an independent whole-changeset review of `git diff 8c95fb7f..HEAD` with prior findings, tests and owning documents under [planning](../workflows/planning.md). Resolve material findings and repeat the review within the [review limits](../workflows/review.md).
+
+After all required reviews pass, check that every remaining limitation and allowed failure has an owner. Verify the [gap index](../attestation_gaps/README.md), provider links and evidence citations. Move required redacted captures into maintained fixtures and preserve cited public evidence or pinned sources, including independent lookups. Keep signed bytes intact. Update citations and rerun the affected offline checks against the retained evidence before removing superseded samples.
+
+Move any remaining contracts into their owners. Update inbound links and dependent plans, remove superseded samples and this plan, then commit the cleanup. Check local links and `git diff --check`. Independently review the complete plan-free diff and confirm that each retained claim can still be checked without the plan.
+
+## Separate enforcement proposals
+
+Keep current defaults in this work. For any promotion obtain explicit authorization and submit a separate PR with live evidence that every relevant instance passes the factor under production policy. Record remaining failures in the provider gap guide.
+
+- For `nvidia_signature` and `nvidia_nonce_client_bound`, require actual signature verification and binding to a client-generated nonce on every relevant instance. Payload presence alone is insufficient.
+- For `e2ee_usable`, resolve [#278](https://github.com/13rac1/teep/issues/278) and demonstrate verified encrypted operation across applicable routes. A successful probe on one model cannot qualify the fleet.
