@@ -1,0 +1,312 @@
+package e2ee
+
+import (
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestACIResponseAliases(t *testing.T) {
+	for _, suite := range []string{"2", "2.1"} {
+		t.Run(suite, func(t *testing.T) {
+			g := newACIv2Gateway(t)
+			session := func() *ACIv2Session {
+				if suite == "2.1" {
+					return vectorSessionV21(t, true)
+				}
+				return g.session()
+			}
+			for _, event := range []string{
+				`{"id":"chatcmpl-9","ID":"different","choices":[]}`,
+				`{"id":"chatcmpl-9","Choices":[{"delta":{"content":"clear"}}]}`,
+				`{"id":"chatcmpl-9","choices":[{"Delta":{"content":"clear"}}]}`,
+				`{"id":"chatcmpl-9","choices":[{"Logprobs":{"content":[]}}]}`,
+				`{"id":"chatcmpl-9","choices":[{"delta":{"CONTENT":null}}]}`,
+				`{"id":"chatcmpl-9","Model":"different","choices":[]}`,
+			} {
+				s := session()
+				if s.IsV21() {
+					event = string(signedV21Object(t, s, event))
+				}
+				input := "data: " + event + "\n\ndata: [DONE]\n\n"
+				rec := httptest.NewRecorder()
+				stats, err := RelayStream(t.Context(), rec, strings.NewReader(input), s, EndpointChat)
+				if !errors.Is(err, ErrDecryptionFailed) || stats.Forwarded != 0 || strings.Contains(rec.Body.String(), "clear") || strings.Contains(rec.Body.String(), "different") {
+					t.Errorf("ambiguous event reached client: %s", event)
+				}
+				if b, _, err := ReassembleNonStream(strings.NewReader(input), session(), EndpointChat); !errors.Is(err, ErrDecryptionFailed) || b != nil {
+					t.Error("ambiguous event reassembled")
+				}
+			}
+		})
+	}
+}
+
+func TestACIv2UsageID(t *testing.T) {
+	g := newACIv2Gateway(t)
+	for _, last := range []string{`{"id":"other","choices":[]}`, `{"id":"chatcmpl-9","id":"other","choices":[]}`, `{"id":"chatcmpl-9","choices":[],"choices":[]}`} {
+		s := g.session()
+		input := aciv2Stream(t, g, s, false) + "data: " + last + "\n\ndata: [DONE]\n\n"
+		if b, _, err := ReassembleNonStream(strings.NewReader(input), s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || b != nil {
+			t.Error("ambiguous usage event changed the response")
+		}
+	}
+}
+
+func TestACIEventSchema(t *testing.T) {
+	for _, v21 := range []bool{false, true} {
+		for _, event := range []string{"{", "null", "[]", `{"choices":{}}`, `{"id":"chat","choices":[null]}`, `{"id":"chat","choices":null}`, `{"id":"chat","error":{}}`, `{"choices":[{"delta":7}]}`, `{"usage":{"completion_tokens":-2}}`, `{"usage":{"completion_tokens":"4"}}`} {
+			s := newACIv2Gateway(t).session()
+			if v21 {
+				s = vectorSessionV21(t, true)
+				if strings.HasPrefix(event, "{\"") {
+					event = string(signedV21Object(t, s, event))
+				}
+			}
+			out, err := DecryptSSEChunk(event, s, EndpointChat)
+			if err == nil || errors.Is(err, ErrDecryptionFailed) || out != "" || s.DecryptedFields() != 0 {
+				t.Errorf("v2.1=%v schema error classified incorrectly for %s: %v", v21, event, err)
+			}
+		}
+	}
+}
+
+func TestACIv21AudioPath(t *testing.T) {
+	s := vectorSessionV21(t, false)
+	seal := responseSealerV21(t, s)
+	content := seal("choices.0.message.content", "ok")
+	audio := seal("choices.0.message.audio.data", "abc")
+	for _, key := range []string{"Data", "DATA", "data"} {
+		raw := fmt.Sprintf(`{"id":"chat","choices":[{"message":{"content":%q,"audio":{%q:%q}}}]}`, content, key, audio)
+		if key != "data" {
+			raw = strings.Replace(raw, audio, "clear", 1)
+		}
+		got, err := s.DecryptResponseObject(signedV21Object(t, s, raw), false)
+		if key == "data" {
+			if err != nil || !strings.Contains(string(got["choices"]), `"data":"abc"`) {
+				t.Fatalf("valid audio refused: %v", err)
+			}
+		} else if !errors.Is(err, ErrDecryptionFailed) || got != nil || s.DecryptedFields() != 0 {
+			t.Error("ambiguous audio escaped validation")
+		}
+	}
+}
+
+func TestACICheckedUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage  string
+		badMAC, fail bool
+		want         int
+	}{
+		{"good", `"completion_tokens":7`, false, false, 7},
+		{"explicit zero", `"completion_tokens":0`, false, false, 0},
+		{"absent", `"other":2`, false, false, 4},
+		{"alias", `"completion_tokens":1,"Completion_Tokens":8`, false, true, 4},
+		{"bad MAC", `"completion_tokens":9`, true, true, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := vectorSessionV21(t, true)
+			first := signedV21Object(t, s, `{"id":"chat","choices":[],"usage":{"completion_tokens":4}}`)
+			last := string(signedV21Object(t, s, `{"id":"chat","choices":[],"usage":{`+tc.usage+`}}`))
+			if tc.badMAC {
+				last = strings.Replace(last, "tokens\":9", "tokens\":8", 1)
+			}
+			input := "data: " + string(first) + "\n\ndata: " + last + "\n\ndata: [DONE]\n\n"
+			for _, stream := range []bool{false, true} {
+				var stats StreamStats
+				var err error
+				if stream {
+					stats, err = RelayStream(t.Context(), httptest.NewRecorder(), strings.NewReader(input), vectorSessionV21(t, true), EndpointChat)
+				} else {
+					_, stats, err = ReassembleNonStream(strings.NewReader(input), vectorSessionV21(t, true), EndpointChat)
+				}
+				if (err != nil) != tc.fail || stats.EffectiveTokens() != tc.want || tc.fail && stats.Chunks != 1 {
+					t.Errorf("stream=%v stats=%+v err=%v", stream, stats, err)
+				}
+			}
+		})
+	}
+}
+
+func TestACIv2RejectedChunkState(t *testing.T) {
+	g := newACIv2Gateway(t)
+	s := g.session()
+	ct := g.encryptResponse(s, "a", "choices.0.delta.content", "ok")
+	event := fmt.Sprintf(`{"id":"a","choices":[{"delta":{"content":%q,"reasoning":"plain"}}]}`, ct)
+	if _, err := DecryptSSEChunk(event, s, EndpointChat); !errors.Is(err, ErrDecryptionFailed) || s.responseID != nil || s.DecryptedFields() != 0 {
+		t.Error("rejected chunk committed response state")
+	}
+}
+
+func TestACIv21ToolSchemaAndSize(t *testing.T) {
+	for _, tc := range []struct {
+		name, calls string
+		used        int
+	}{
+		{"wrong container", "7", 0},
+		{"wrong entry", "[7]", 0},
+		{"null entry", "[null]", 0},
+		{"size", `[{"id":"a"}]`, MaxNonStreamResponseBytes - 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := vectorSessionV21(t, true)
+			content := responseSealerV21(t, s)("choices.0.delta.content", "ok")
+			raw := fmt.Sprintf(`{"id":"chat","choices":[{"delta":{"content":%q,"tool_calls":%s}}]}`, content, tc.calls)
+			event := signedV21Object(t, s, raw)
+			input := "data: " + string(event) + "\n\ndata: [DONE]\n\n"
+			for _, stream := range []bool{true, false} {
+				session := vectorSessionV21(t, true)
+				session.v21.toolBytes = tc.used
+				var err error
+				var stats StreamStats
+				if stream {
+					rec := httptest.NewRecorder()
+					stats, err = RelayStream(t.Context(), rec, strings.NewReader(input), session, EndpointChat)
+					if strings.Contains(rec.Body.String(), "choices") {
+						t.Error("invalid event reached stream")
+					}
+				} else {
+					var data []byte
+					data, stats, err = ReassembleNonStream(strings.NewReader(input), session, EndpointChat)
+					if data != nil {
+						t.Error("invalid event reached buffered response")
+					}
+				}
+				if err == nil || errors.Is(err, ErrDecryptionFailed) || stats.Chunks != 0 || session.DecryptedFields() != 0 || session.v21.toolBytes != tc.used || session.responseID != nil {
+					t.Errorf("stream=%v: invalid rejection or state: %v", stream, err)
+				}
+			}
+		})
+	}
+}
+
+func TestACIv21MixedFailures(t *testing.T) {
+	for _, tc := range []struct{ name, fields string }{
+		{"siblings", `"content":"clear","tool_calls":7`},
+		{"later arguments", `"tool_calls":[7,{"function":{"arguments":"clear"}}]`},
+		{"earlier arguments", `"tool_calls":[{"function":{"arguments":"clear"}},null]`},
+		{"duplicate after empty", `"tool_calls":[{"index":0},{"index":0,"id":"a"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, stream := range []bool{true, false} {
+				part := "message"
+				if stream {
+					part = "delta"
+				}
+				s := vectorSessionV21(t, stream)
+				raw := fmt.Sprintf(`{"id":"chat","choices":[{%q:{%s}}]}`, part, tc.fields)
+				event := signedV21Object(t, s, raw)
+				// Repeat the same authenticated object across map iteration orders.
+				for range 64 {
+					full, err := s.DecryptResponseObject(event, stream)
+					if !errors.Is(err, ErrDecryptionFailed) || full != nil || s.DecryptedFields() != 0 || s.responseID != nil || s.v21.choiceIndex != nil || len(s.v21.tools) != 0 {
+						t.Fatalf("stream=%v: mixed failure changed classification or state: %v", stream, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestACIMetadataFailurePriority(t *testing.T) {
+	for _, tc := range []struct {
+		name, count   string
+		badMAC, clear bool
+	}{
+		{"bad MAC and type", `"4"`, true, false},
+		{"negative and clear", "-2", false, true},
+		{"type and clear", `"4"`, false, true},
+		{"negative only", "-2", false, false},
+		{"type only", `"4"`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v21 := range []bool{true, false} {
+				if tc.badMAC && !v21 {
+					continue
+				}
+				for _, stream := range []bool{true, false} {
+					g := newACIv2Gateway(t)
+					s := g.session()
+					const path = "choices.0.delta.content"
+					content := g.encryptResponse(s, "chat", path, "secret")
+					tool := ""
+					if v21 {
+						s = vectorSessionV21(t, true)
+						content = responseSealerV21(t, s)(path, "secret")
+						tool = `,"tool_calls":[{"id":"a"}]`
+					}
+					if tc.clear {
+						content = "clear"
+					}
+					raw := fmt.Sprintf(`{"id":"chat","choices":[{"delta":{"content":%q%s}}],"usage":{"completion_tokens":%s}}`, content, tool, tc.count)
+					if v21 {
+						raw = string(signedV21Object(t, s, raw))
+						if tc.badMAC {
+							raw = strings.Replace(raw, `"4"`, `"5"`, 1)
+						}
+					}
+					in := strings.NewReader("data: " + raw + "\n\ndata: [DONE]\n\n")
+					var err error
+					if stream {
+						rec := httptest.NewRecorder()
+						_, err = RelayStream(t.Context(), rec, in, s, EndpointChat)
+						if strings.Contains(rec.Body.String(), "choices") {
+							t.Fatal("rejected event reached stream")
+						}
+					} else {
+						var out []byte
+						out, _, err = ReassembleNonStream(in, s, EndpointChat)
+						if out != nil {
+							t.Fatal("rejected event reached buffered response")
+						}
+					}
+					if err == nil || errors.Is(err, ErrDecryptionFailed) != (tc.clear || tc.badMAC) || s.responseID != nil || s.DecryptedFields() != 0 || v21 && (s.v21.choiceIndex != nil || len(s.v21.tools) != 0 || s.v21.toolBytes != 0) {
+						t.Errorf("v21=%v stream=%v: wrong failure or state: %v", v21, stream, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestACIv21IndependentToolFields(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		part := "message"
+		if stream {
+			part = "delta"
+		}
+		s := vectorSessionV21(t, stream)
+		seal := responseSealerV21(t, s)
+		for _, tc := range []struct{ metadata, name string }{
+			{`"id":7,"type":"function"`, `"run"`},
+			{`"id":"call","type":"function"`, `7`},
+			{`"id":"call","type":7`, `"run"`},
+		} {
+			for _, plaintext := range []bool{true, false} {
+				args := seal("choices.0."+part+".tool_calls.0.function.arguments", "{}")
+				if plaintext {
+					args = "plaintext"
+				}
+				raw := fmt.Sprintf(`{"id":"chat","choices":[{%q:{"tool_calls":[{%s,"function":{"name":%s,"arguments":%q}}]}}]}`, part, tc.metadata, tc.name, args)
+				out, err := s.DecryptResponseObject(signedV21Object(t, s, raw), stream)
+				if out != nil || err == nil || errors.Is(err, ErrDecryptionFailed) != plaintext || s.responseID != nil || s.decrypted != 0 || len(s.v21.tools) > 0 {
+					t.Errorf("stream=%v plaintext=%v: incorrect failure or published state: %v", stream, plaintext, err)
+				}
+			}
+		}
+	}
+}
+
+func TestACIv21ConflictingEnvelope(t *testing.T) {
+	s := vectorSessionV21(t, true)
+	for _, raw := range []string{
+		`{"id":"chat","choices":[{},7]}`,
+		`{"id":"chat","error":{},"choices":[{"delta":{"content":"plaintext"}}]}`,
+	} {
+		if out, err := s.DecryptResponseObject(signedV21Object(t, s, raw), true); out != nil || !errors.Is(err, ErrDecryptionFailed) || s.responseID != nil {
+			t.Errorf("conflicting envelope: %v", err)
+		}
+	}
+}

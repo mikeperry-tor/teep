@@ -10,9 +10,11 @@ import (
 func TestACIv21StreamFraming(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix string
-		bad          bool
+		bad, crypto  bool
 	}{
-		{"comment", ": private-comment\n\n", false}, {"id", "id: 1\n", true}, {"other", "event: message\n", true}, {"malformed", "data\n", true},
+		{"comment", ": private-comment\n\n", false, false},
+		{"id", "id: 1\n", true, true}, {"other", "event: message\n", true, true},
+		{"malformed", "data\n", true, false}, {"empty", "data: \n", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := tc.prefix + "data: " + v21VectorFirst + "\n\ndata: " + v21VectorEnd + "\n\ndata: [DONE]\n\n"
@@ -23,7 +25,7 @@ func TestACIv21StreamFraming(t *testing.T) {
 				t.Error("unauthorized metadata relayed")
 			}
 			if tc.bad {
-				if !errors.Is(err, ErrDecryptionFailed) || stats.Forwarded != 0 || strings.Contains(body, "[DONE]") {
+				if err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto || stats.Forwarded != 0 || strings.Contains(body, "[DONE]") {
 					t.Error("invalid event reached the client")
 				}
 			} else if err != nil || stats.Chunks != 2 || !strings.Contains(body, "[DONE]") {
@@ -31,7 +33,7 @@ func TestACIv21StreamFraming(t *testing.T) {
 			}
 			data, _, err := ReassembleNonStream(strings.NewReader(input), vectorSessionV21(t, true), EndpointChat)
 			if tc.bad {
-				if !errors.Is(err, ErrDecryptionFailed) || data != nil {
+				if err == nil || errors.Is(err, ErrDecryptionFailed) != tc.crypto || data != nil {
 					t.Error("invalid stream produced a response")
 				}
 			} else if err != nil || len(data) == 0 {

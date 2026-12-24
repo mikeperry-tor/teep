@@ -20,6 +20,11 @@ func ValidateACIJSON(body []byte) error {
 	if err := jsonstrict.ValidateUniqueFields(body); err != nil {
 		return err
 	}
+	return validateACIValues(body)
+}
+
+// The caller has checked JSON syntax, unique members and UTF-8.
+func validateACIValues(body []byte) error {
 	if !validACIEscapes(body) {
 		return errors.New("invalid E2EE v2.1 Unicode escape")
 	}

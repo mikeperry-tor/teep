@@ -79,6 +79,18 @@ Re-attestation cannot repair an ordinary response schema error. NEAR
 non-streaming SSE reassembly decrypts each delta once and uses that same
 result for content and tool-call metadata.
 
+A schema error in ACI chat metadata cannot suppress a v2.1 MAC check
+on an unambiguous JSON object. When the response identity and field
+path are available, teep checks protected fields even if the token count
+is invalid. An encryption failure takes priority over an independent
+schema error in metadata, another message field or a tool call.
+Teep checks supplied arguments when it can establish their path,
+even if the tool ID, type or function name is missing or malformed.
+An error event fails the request. If it also carries chat choices,
+the same checks apply to their protected fields. If a call cannot be
+decoded, teep rejects the event and still checks independent calls. No
+rejected event contributes output or updates session state.
+
 Phala Cloud receipt failures, keyset changes and refused sessions end the
 generation without a cooldown: a network cut of an honest stream also fails
 the receipt, and a cooldown would block every client for its whole length;

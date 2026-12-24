@@ -71,6 +71,7 @@ type probeGateway struct {
 	// it over the bytes served.
 	streamNoDone  bool
 	streamBadTail bool
+	usageAlias    bool
 	signServed    bool
 	// refuse answers the chat request with session_not_accepted.
 	refuse bool
@@ -153,6 +154,15 @@ func (p *probeGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case p.streamNoDone:
 		p.stream = strings.TrimSuffix(built, "data: [DONE]\n\n")
+	case p.usageAlias:
+		event := map[string]any{"id": "chatcmpl-1", "choices": []any{}, "usage": map[string]int{"completion_tokens": 1, "Completion_Tokens": 2}}
+		p.gw.SignEvent(r, event)
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			p.t.Error(err)
+			return
+		}
+		p.stream = strings.TrimSuffix(built, "data: [DONE]\n\n") + "data: " + string(encoded) + "\n\ndata: [DONE]\n\n"
 	case p.streamBadTail:
 		p.stream = strings.TrimSuffix(built, "data: [DONE]\n\n") +
 			`data: {"choices":[{"delta":{"content":"not ciphertext"},"index":0}]}` + "\n\ndata: [DONE]\n\n"
@@ -409,6 +419,7 @@ func (p *probeGateway) configure(set func(*probeGateway)) {
 	p.served, p.receipt, p.noReceiptID, p.receiptMissing, p.receiptStatus, p.refuse = "", nil, false, false, 0, false
 	p.receiptHangup, p.receiptShort, p.receiptStall = false, false, false
 	p.streamResetAfterDone, p.streamResetAfterFirst = false, false
+	p.usageAlias = false
 	p.streamNoDone, p.streamBadTail, p.signServed = false, false, false
 	if set != nil {
 		set(p)
@@ -546,14 +557,18 @@ func TestStandalonePhalaCloudV21(t *testing.T) {
 			Factors:           []attestation.FactorResult{{Name: attestation.FactorACIX25519Derivation, Status: attestation.Fail}},
 			ACIPinnedSessions: []attestation.ACIPinnedSession{{ID: pinnedSessionID, EstablishedAt: probeSessionExpires - 3600, ExpiresAt: probeSessionExpires}}}
 		opts := withProvider(t, &Options{ProviderName: "phalacloud", Provider: &config.Provider{BaseURL: ts.URL, APIKey: "secret-api-key", E2EE: true}, ModelName: "qwen/model"})
-		for _, bad := range []bool{false, true} {
-			gw.configure(func(p *probeGateway) { p.streamBadTail = bad; p.signServed = true })
+		for _, tail := range []string{"valid", "undecryptable", "usage alias"} {
+			gw.configure(func(p *probeGateway) {
+				p.streamBadTail = tail == "undecryptable"
+				p.usageAlias = tail == "usage alias"
+				p.signServed = true
+			})
 			got, retry, err := testStandaloneInference(t.Context(), opts, route, raw, e2ee.NearModelKey{}, report, client)
-			if err != nil || retry || got == nil || got.e2ee == nil || (got.e2ee.Err != nil) != bad {
-				t.Fatalf("unexpected probe result, bad tail=%t, err=%v", bad, err)
+			if err != nil || retry || got == nil || got.e2ee == nil || (got.e2ee.Err != nil) != (tail != "valid") {
+				t.Fatalf("unexpected probe result, tail=%s, err=%v", tail, err)
 			}
 			if r := got.e2ee.Receipt; r == nil || r.Err != nil || r.Detail != "receipt verified, including the request hash" {
-				t.Errorf("receipt failed, bad tail=%t", bad)
+				t.Errorf("receipt failed, tail=%s", tail)
 			}
 		}
 		report.TLSAuthority, report.TLSKeyFP = route.Authority(), hex.EncodeToString(fp[:])

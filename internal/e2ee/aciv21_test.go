@@ -262,7 +262,7 @@ func TestACIv21ResponsePaths(t *testing.T) {
 		strings.Replace(raw, refusal, "plaintext", 1),
 		strings.Replace(raw, probs, "plaintext", 1),
 		strings.Replace(raw, args, refusal, 1),
-		`{"id":"chat","choices":null}`, `{"id":"chat","choices":[{},{}]}`, `{"id":"chat","data":{}}`, `{"id":"chat","error":{}}`, `{"choices":[]}`,
+		`{"id":"chat","choices":[{},{}]}`, `{"id":"chat","data":{}}`, `{"choices":[]}`,
 	} {
 		if got, err := s.DecryptResponseObject(signedV21Object(t, s, bad), true); !errors.Is(err, ErrDecryptionFailed) || got != nil || s.DecryptedFields() != 3 {
 			t.Error("invalid signed response yielded content")
@@ -286,44 +286,49 @@ func TestACIv21RejectSignedDeltas(t *testing.T) {
 	seal := responseSealerV21(t, s)
 	first := signedV21Object(t, s, `{"id":"chat","choices":[{"index":0,"delta":{"tool_calls":[{"id":"a","type":"function","function":{"name":"run"}}]}}]}`)
 	badContent := seal("choices.0.delta.content", "rejected")
-	for _, tc := range []struct{ name, calls string }{
-		{"duplicate", `{"index":1,"id":"a"},{"index":1.0,"id":"a"}`},
-		{"position", `{"index":1,"id":"a"},{"id":"b"}`},
-		{"id", `{"id":"b"}`},
-		{"name", `{"function":{"name":"other"}}`},
-		{"type", `{"type":"custom","custom":{"input":"private"}}`},
-		{"custom", `{"custom":{"input":"private"}}`},
-		{"nested", `{"function":{"input":"private"}}`},
-		{"wrong-name", `{"function":{"name":2}}`},
-		{"wrong-id", `{"id":[]}`},
-		{"wrong-kind", `{"type":"other"}`},
-		{"empty", `{}`},
+	for _, tc := range []struct {
+		name, calls           string
+		wantDecryptionFailure bool
+	}{
+		{"duplicate", `{"index":1,"id":"a"},{"index":1.0,"id":"a"}`, true},
+		{"position", `{"index":1,"id":"a"},{"id":"b"}`, true},
+		{"id", `{"id":"b"}`, true},
+		{"name", `{"function":{"name":"other"}}`, true},
+		{"type", `{"type":"custom","custom":{"input":"private"}}`, true},
+		{"custom", `{"custom":{"input":"private"}}`, true},
+		{"nested", `{"function":{"input":"private"}}`, true},
+		{"wrong-name", `{"function":{"name":2}}`, false},
+		{"wrong-id", `{"id":[]}`, false},
+		{"wrong-kind", `{"type":"other"}`, true},
+		{"empty", `{}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := fmt.Sprintf(`{"id":"chat","choices":[{"delta":{"content":%q,"tool_calls":[%s]}}]}`, badContent, tc.calls)
-			rejectV21Event(t, first, signedV21Object(t, s, raw))
+			crypto := tc.wantDecryptionFailure
+			rejectV21Event(t, first, signedV21Object(t, s, raw), crypto)
 		})
 	}
+
 	t.Run("changed-choice", func(t *testing.T) {
-		rejectV21Event(t, first, signedV21Object(t, s, `{"id":"chat","choices":[{"index":1,"delta":{}}]}`))
+		rejectV21Event(t, first, signedV21Object(t, s, `{"id":"chat","choices":[{"index":1,"delta":{}}]}`), true)
 	})
 	for _, probs := range []string{`[]`, `null`, `{"other":[]}`, `{"content":1}`, `{"refusal":[null]}`, `{"content":[{"token":4}]}`, `{"content":[{"token":"x","top_logprobs":[null]}]}`, `{"content":[{"token":"x","bytes":[256]}]}`} {
 		t.Run("logprobs", func(t *testing.T) {
 			raw := fmt.Sprintf(`{"id":"chat","choices":[{"delta":{},"logprobs":%q}]}`, seal("choices.0.logprobs", probs))
-			rejectV21Event(t, first, signedV21Object(t, s, raw))
+			rejectV21Event(t, first, signedV21Object(t, s, raw), true)
 		})
 	}
 }
 
-func rejectV21Event(t *testing.T, first, bad []byte) {
+func rejectV21Event(t *testing.T, first, bad []byte, crypto bool) {
 	t.Helper()
 	input := "data: " + string(first) + "\n\ndata: " + string(bad) + "\n\ndata: [DONE]\n\n"
 	rec := httptest.NewRecorder()
 	stats, err := RelayStream(t.Context(), rec, strings.NewReader(input), vectorSessionV21(t, true), EndpointChat)
-	if !errors.Is(err, ErrDecryptionFailed) || stats.Forwarded != 1 || strings.Count(rec.Body.String(), `"choices"`) != 1 || !strings.Contains(rec.Body.String(), `"name":"run"`) || strings.Contains(rec.Body.String(), "rejected") || strings.Contains(rec.Body.String(), "[DONE]") {
+	if err == nil || errors.Is(err, ErrDecryptionFailed) != crypto || stats.Forwarded != 1 || strings.Count(rec.Body.String(), `"choices"`) != 1 || !strings.Contains(rec.Body.String(), `"name":"run"`) || strings.Contains(rec.Body.String(), "rejected") || strings.Contains(rec.Body.String(), "[DONE]") {
 		t.Error("invalid event reached stream or valid first event lost")
 	}
-	if data, _, err := ReassembleNonStream(strings.NewReader(input), vectorSessionV21(t, true), EndpointChat); !errors.Is(err, ErrDecryptionFailed) || data != nil {
+	if data, _, err := ReassembleNonStream(strings.NewReader(input), vectorSessionV21(t, true), EndpointChat); err == nil || errors.Is(err, ErrDecryptionFailed) != crypto || data != nil {
 		t.Error("invalid event yielded reassembled response")
 	}
 }
@@ -388,16 +393,20 @@ func TestACIv21ToolIdentitySize(t *testing.T) {
 }
 
 func TestACIv21IncompleteToolAtEnd(t *testing.T) {
-	for _, tc := range []struct{ name, call string }{
-		{"arguments only", `{"function":{"arguments":%q}}`},
-		{"metadata only", `{"id":"a","type":"function","function":{"name":"call"}}`},
-		{"no type", `{"id":"a","function":{"name":"call","arguments":%q}}`},
-		{"no name", `{"id":"a","type":"function","function":{"arguments":%q}}`},
-		{"no id", `{"type":"function","function":{"name":"call","arguments":%q}}`},
+	for _, tc := range []struct {
+		name, call            string
+		wantDecryptionFailure bool
+	}{
+		{"arguments only", `{"function":{"arguments":%q}}`, false},
+		{"metadata only", `{"id":"a","type":"function","function":{"name":"call"}}`, true},
+		{"no type", `{"id":"a","function":{"name":"call","arguments":%q}}`, false},
+		{"no name", `{"id":"a","type":"function","function":{"arguments":%q}}`, false},
+		{"no id", `{"type":"function","function":{"name":"call","arguments":%q}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := vectorSessionV21(t, true)
 			seal := responseSealerV21(t, s)
+			crypto := tc.wantDecryptionFailure
 			call := tc.call
 			if strings.Contains(call, "%q") {
 				call = fmt.Sprintf(call, seal("choices.0.delta.tool_calls.0.function.arguments", "{}"))
@@ -406,10 +415,10 @@ func TestACIv21IncompleteToolAtEnd(t *testing.T) {
 			input := "data: " + string(signedV21Object(t, s, raw)) + "\n\ndata: [DONE]\n\n"
 			rec := httptest.NewRecorder()
 			stats, err := RelayStream(t.Context(), rec, strings.NewReader(input), s, EndpointChat)
-			if !errors.Is(err, ErrDecryptionFailed) || stats.Forwarded != 1 || strings.Contains(rec.Body.String(), "[DONE]") {
+			if err == nil || errors.Is(err, ErrDecryptionFailed) != crypto || stats.Forwarded != 1 || strings.Contains(rec.Body.String(), "[DONE]") {
 				t.Error("stream accepted an incomplete function call")
 			}
-			if b, _, err := ReassembleNonStream(strings.NewReader(input), vectorSessionV21(t, true), EndpointChat); !errors.Is(err, ErrDecryptionFailed) || b != nil {
+			if b, _, err := ReassembleNonStream(strings.NewReader(input), vectorSessionV21(t, true), EndpointChat); err == nil || errors.Is(err, ErrDecryptionFailed) != crypto || b != nil {
 				t.Error("incomplete function call reached buffered client")
 			}
 		})

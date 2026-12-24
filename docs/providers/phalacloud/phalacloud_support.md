@@ -349,8 +349,11 @@ client only from positive evidence:
   cannot force a new verification for every client. An abandoned stream is
   read to its end within the bound, which uses upstream tokens, bandwidth
   and a connection.
-- In v2, teep compares response IDs on chunks with choices. In v2.1 it
-  checks the ID on every chat object. Teep refuses a changed ID and
+- In v2, the first chunk with a choice sets the response ID. Later
+  chunks cannot supply a different ID, including usage events. In v2.1
+  teep checks the ID on every chat object. Both suites reject duplicate
+  members and case variants of known fields, including
+  `usage.completion_tokens`, before delivery. Teep refuses a changed ID and
   omits both values from the error because either can contain private data.
   Teep also omits unrecognized delta member names from v2 errors.
 - Every other relay error is the gateway's: a reset, also after `[DONE]`,

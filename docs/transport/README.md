@@ -130,6 +130,21 @@ v2 or v2.1 session with the suite and key of that authorization.
 V2.1 requires a reproducible restored request hash before dispatch.
 Teep checks each v2.1 event MAC before releasing its content. Only the
 final receipt checks the complete sequence of bytes.
+
+The proxy and the standalone probe use the same ACI event decoder.
+For encrypted streams, teep checks the field names and types before
+using the event. In v2.1 it also verifies the MAC before using the
+event for delivery, reassembly or token counts. A rejected event cannot
+set the response ID or increase the number of decrypted fields. Teep
+keeps the original response bytes for the receipt check.
+
+For Phala Cloud, teep updates the last throughput measurement only after
+the response, receipt check and client delivery succeed. On encrypted streams,
+a reported `usage.completion_tokens` of zero remains zero. If the stream
+omits the count, teep estimates it from accepted chunks. The gateway
+supplies the count. Authentication cannot prove its accuracy.
+See [failure handling](retries.md#retry-and-invalidation-decisions).
+
 Each request pins the attested sessions that the authorization verified. A refusal of
 the pinned sessions (`session_not_accepted`) ends the generation.
 A successful response with a missing, repeated or different `X-ACI-Keyset-Digest`

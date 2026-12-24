@@ -248,13 +248,16 @@ func (s *ACIv2Session) DecryptChunk(full map[string]json.RawMessage) error {
 			return fmt.Errorf("%w: E2EE v2 response id is not a string", ErrDecryptionFailed)
 		}
 	}
+	if s.responseID != nil && full["id"] != nil && *s.responseID != responseID {
+		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
+	}
 	choicesRaw, ok := full["choices"]
 	if !ok || IsJSONNull(choicesRaw) {
 		return nil
 	}
 	var choices []map[string]json.RawMessage
 	if err := json.Unmarshal(choicesRaw, &choices); err != nil {
-		return fmt.Errorf("%w: parse choices array: %w", ErrDecryptionFailed, err)
+		return errors.New("invalid ACI choices array")
 	}
 	if len(choices) == 0 {
 		return nil
@@ -263,19 +266,21 @@ func (s *ACIv2Session) DecryptChunk(full map[string]json.RawMessage) error {
 	if len(choices) > 1 {
 		return fmt.Errorf("%w: E2EE v2 chunk carries %d choices, want 1", ErrDecryptionFailed, len(choices))
 	}
-	if s.responseID == nil {
-		s.responseID = &responseID
-	} else if *s.responseID != responseID {
-		return fmt.Errorf("%w: E2EE v2 stream response id changed", ErrDecryptionFailed)
+	if s.responseID != nil && full["id"] == nil && *s.responseID != "" {
+		return fmt.Errorf("%w: E2EE v2 stream response id missing", ErrDecryptionFailed)
 	}
-	for pos, choice := range choices {
-		if err := s.decryptChoice(choice, pos, responseID); err != nil {
-			return err
-		}
+	before := s.decrypted
+	if err := s.decryptChoice(choices[0], 0, responseID); err != nil {
+		s.decrypted = before
+		return err
 	}
 	out, err := json.Marshal(choices)
 	if err != nil {
+		s.decrypted = before
 		return fmt.Errorf("marshal decrypted choices: %w", err)
+	}
+	if s.responseID == nil {
+		s.responseID = &responseID
 	}
 	full["choices"] = out
 	return nil
@@ -359,7 +364,7 @@ func (s *ACIv2Session) decryptResponseField(ciphertextHex, responseID, field str
 // otherwise (spec §5).
 func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, pos int, responseID string) error {
 	if choice == nil {
-		return fmt.Errorf("%w: choices.%d is not an object", ErrDecryptionFailed, pos)
+		return errors.New("invalid ACI choice")
 	}
 	index := pos
 	if raw, ok := choice["index"]; ok {
@@ -381,7 +386,7 @@ func (s *ACIv2Session) decryptChoice(choice map[string]json.RawMessage, pos int,
 	}
 	var delta map[string]json.RawMessage
 	if err := json.Unmarshal(deltaRaw, &delta); err != nil {
-		return fmt.Errorf("%w: choices.%d.delta is not an object", ErrDecryptionFailed, index)
+		return errors.New("invalid ACI delta")
 	}
 	for key, raw := range delta {
 		if key == "role" || IsJSONNull(raw) || isEmptyJSONValue(raw) {

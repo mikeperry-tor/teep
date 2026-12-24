@@ -21,22 +21,27 @@ import (
 // before changing any fields. Only a fully authenticated object and the
 // fields decrypted from it can reach a client (§10.6).
 func (s *ACIv2Session) DecryptResponseObject(raw []byte, stream bool) (map[string]json.RawMessage, error) {
-	if !s.IsV21() || s.v21.sealed == "" || stream != s.v21.stream {
-		return nil, fmt.Errorf("%w: unexpected E2EE v2.1 response kind", ErrDecryptionFailed)
+	if !s.IsV21() {
+		return nil, fmt.Errorf("%w: expected ACI v2.1", ErrDecryptionFailed)
 	}
-	if err := ValidateACIJSON(raw); err != nil {
-		return nil, fmt.Errorf("%w: invalid E2EE v2.1 object: %w", ErrDecryptionFailed, err)
+	event, err := s.decodeEvent(raw, stream)
+	if err != nil {
+		return nil, err
 	}
-	var full map[string]json.RawMessage
-	if json.Unmarshal(raw, &full) != nil || !s.verifyV21MAC(full) {
-		return nil, fmt.Errorf("%w: invalid E2EE v2.1 response MAC", ErrDecryptionFailed)
+	return event.fields, nil
+}
+
+func (s *ACIv2Session) authenticateV21Event(raw []byte, stream bool, full map[string]json.RawMessage) error {
+	if s.v21.sealed == "" || stream != s.v21.stream {
+		return fmt.Errorf("%w: unexpected E2EE v2.1 response kind", ErrDecryptionFailed)
 	}
-	before := s.decrypted
-	if err := s.decryptV21Chat(full); err != nil {
-		s.decrypted = before
-		return nil, fmt.Errorf("%w: E2EE v2.1: %w", ErrDecryptionFailed, err)
+	if err := validateACIValues(raw); err != nil {
+		return errors.New("invalid ACI v2.1 JSON value")
 	}
-	return full, nil
+	if !s.verifyV21MAC(full) {
+		return fmt.Errorf("%w: invalid E2EE v2.1 response MAC", ErrDecryptionFailed)
+	}
+	return nil
 }
 
 func (s *ACIv2Session) verifyV21MAC(full map[string]json.RawMessage) bool {
@@ -64,41 +69,48 @@ func (s *ACIv2Session) verifyV21MAC(full map[string]json.RawMessage) bool {
 	return subtle.ConstantTimeCompare(expected, []byte(tag)) == 1
 }
 
-func (s *ACIv2Session) decryptV21Chat(full map[string]json.RawMessage) error {
-	if _, ok := full["error"]; ok {
-		return errors.New("upstream error object")
-	}
+func (s *ACIv2Session) decryptV21Chat(full map[string]json.RawMessage, schemaErr error) error {
 	var id string
 	if json.Unmarshal(full["id"], &id) != nil || id == "" {
-		return errors.New("missing chat response id")
+		return fmt.Errorf("%w: missing chat response id", ErrDecryptionFailed)
 	}
 	if s.responseID != nil && *s.responseID != id {
-		return errors.New("changed stream response id")
+		return fmt.Errorf("%w: changed stream response id", ErrDecryptionFailed)
 	}
 	// The only supported endpoint is chat. Do not pass through embedding
 	// data as a chat response, even if it has a valid MAC.
 	if raw, ok := full["data"]; ok {
 		var data []json.RawMessage
 		if json.Unmarshal(raw, &data) != nil || data == nil || len(data) != 0 {
-			return errors.New("unexpected chat response data")
+			return fmt.Errorf("%w: unexpected chat response data", ErrDecryptionFailed)
 		}
 	}
-	var choices []map[string]json.RawMessage
+	var choices []json.RawMessage
 	if raw, ok := full["choices"]; ok {
-		if json.Unmarshal(raw, &choices) != nil || choices == nil || len(choices) > 1 {
-			return errors.New("invalid chat choices")
+		if json.Unmarshal(raw, &choices) != nil || choices == nil {
+			return errors.New("invalid choices array")
+		}
+		if len(choices) > 1 {
+			return fmt.Errorf("%w: invalid chat choices", ErrDecryptionFailed)
 		}
 	}
 	if len(choices) > 0 {
-		index := ACIv21Index(choices[0]["index"], 0)
+		var choice map[string]json.RawMessage
+		if json.Unmarshal(choices[0], &choice) != nil || choice == nil {
+			return errors.New("invalid choice")
+		}
+		index := ACIv21Index(choice["index"], 0)
 		if s.v21.choiceIndex != nil && *s.v21.choiceIndex != index {
-			return errors.New("changed stream choice index")
+			return fmt.Errorf("%w: changed stream choice index", ErrDecryptionFailed)
 		}
 		updates := make(map[uint64]v21ToolIdentity)
-		if err := s.decryptV21Choice(choices[0], id, index, updates); err != nil {
+		if err := s.decryptV21Choice(choice, id, index, updates); err != nil {
 			return err
 		}
-		out, err := json.Marshal(choices)
+		if schemaErr != nil {
+			return schemaErr
+		}
+		out, err := json.Marshal([]map[string]json.RawMessage{choice})
 		if err != nil {
 			return errors.New("cannot encode decrypted choices")
 		}
@@ -125,15 +137,12 @@ func (s *ACIv2Session) decryptV21Chat(full map[string]json.RawMessage) error {
 }
 
 func (s *ACIv2Session) decryptV21Choice(choice map[string]json.RawMessage, id string, index uint64, updates map[uint64]v21ToolIdentity) error {
-	if choice == nil {
-		return errors.New("invalid choice")
-	}
 	part, other := "message", "delta"
 	if s.v21.stream {
 		part, other = other, part
 	}
 	if choice["text"] != nil || choice[other] != nil {
-		return errors.New("unexpected chat field")
+		return fmt.Errorf("%w: unexpected chat field", ErrDecryptionFailed)
 	}
 	choice["index"] = strconv.AppendUint(nil, index, 10)
 	prefix := fmt.Sprintf("choices.%d.", index)
@@ -149,6 +158,9 @@ func (s *ACIv2Session) decryptV21Choice(choice map[string]json.RawMessage, id st
 		return errors.New("invalid chat message")
 	}
 	prefix += part + "."
+	// Map iteration order must not decide whether to invalidate an
+	// authorization. Check independent fields even after a schema error.
+	var schemaErr error
 	for key, value := range message {
 		if IsJSONNull(value) {
 			continue
@@ -160,18 +172,24 @@ func (s *ACIv2Session) decryptV21Choice(choice map[string]json.RawMessage, id st
 		case key == "role":
 			var role string
 			if json.Unmarshal(value, &role) != nil {
-				return errors.New("invalid role")
+				err = errors.New("invalid role")
 			}
 		case key == "tool_calls":
 			message[key], err = s.decryptV21Tools(value, prefix, id, updates)
 		case key == "audio" && !s.v21.stream:
 			message[key], err = s.decryptV21Nested(value, "data", prefix+"audio.data", id)
 		default:
-			return errors.New("unsupported chat message field")
+			return fmt.Errorf("%w: unsupported chat message field", ErrDecryptionFailed)
 		}
-		if err != nil {
+		if errors.Is(err, ErrDecryptionFailed) {
 			return err
 		}
+		if err != nil {
+			schemaErr = err
+		}
+	}
+	if schemaErr != nil {
+		return schemaErr
 	}
 	out, err := json.Marshal(message)
 	if err != nil {
@@ -186,17 +204,30 @@ type v21ToolIdentity struct {
 	hasType, hasArguments bool
 }
 
-func (identity v21ToolIdentity) complete() bool {
-	return identity.hasType && identity.hasArguments && identity.name != "" && identity.id != ""
+// A missing protected value violates encryption policy. Missing clear
+// metadata instead makes the response structurally incomplete.
+func (identity v21ToolIdentity) checkComplete() error {
+	if !identity.hasArguments {
+		return fmt.Errorf("%w: missing encrypted tool arguments", ErrDecryptionFailed)
+	}
+	if !identity.hasType || identity.name == "" || identity.id == "" {
+		return errors.New("incomplete ACI v2.1 tool metadata")
+	}
+	return nil
 }
 
 func (k *aciV21Keys) checkCompletedTools() error {
+	var schemaErr error
 	for _, identity := range k.tools {
-		if !identity.complete() {
-			return fmt.Errorf("%w: incomplete ACI v2.1 tool call", ErrDecryptionFailed)
+		if err := identity.checkComplete(); err != nil {
+			// A metadata error in another call must not mask missing ciphertext.
+			if errors.Is(err, ErrDecryptionFailed) {
+				return err
+			}
+			schemaErr = err
 		}
 	}
-	return nil
+	return schemaErr
 }
 
 // Streaming keeps tool identities across events to detect conflicting
@@ -222,45 +253,58 @@ func (k *aciV21Keys) toolIdentitySize(updates map[uint64]v21ToolIdentity, limit 
 // arguments have an encryption path in §10.5.
 type v21ResponseCall struct {
 	Function *struct {
-		Name      string          `json:"name,omitempty"`
+		Name      json.RawMessage `json:"name,omitempty"`
 		Arguments json.RawMessage `json:"arguments,omitempty"`
 	} `json:"function,omitempty"`
-	ID    string          `json:"id,omitempty"`
-	Type  *string         `json:"type,omitempty"`
+	ID    json.RawMessage `json:"id,omitempty"`
+	Type  json.RawMessage `json:"type,omitempty"`
 	Index json.RawMessage `json:"index,omitempty"`
 }
 
-func (call v21ResponseCall) identity(previous v21ToolIdentity, stream bool) (v21ToolIdentity, error) {
-	if call.Type != nil && *call.Type != "function" {
-		return previous, errors.New("unsupported tool call type")
+// Decode each clear field independently. Its type cannot change the
+// encryption path of arguments, which uses the tool index.
+func (call *v21ResponseCall) identity(previous v21ToolIdentity, stream bool) (v21ToolIdentity, error) {
+	var schemaErr error
+	read := func(raw json.RawMessage) string {
+		var value string
+		if raw != nil && json.Unmarshal(raw, &value) != nil {
+			schemaErr = errors.New("invalid tool metadata")
+		}
+		return value
+	}
+	id, kind := read(call.ID), read(call.Type)
+	if jsonRawStartsWithToken(call.Type, '"') && kind != "function" {
+		return previous, fmt.Errorf("%w: unsupported tool call type", ErrDecryptionFailed)
 	}
 	var name string
 	var arguments bool
 	if call.Function != nil {
-		name = call.Function.Name
+		name = read(call.Function.Name)
 		arguments = len(call.Function.Arguments) > 0 && !IsJSONNull(call.Function.Arguments)
 	}
-	if !arguments && name == "" && call.ID == "" && call.Type == nil {
+	if !arguments && name == "" && id == "" && kind == "" {
 		return previous, errors.New("empty tool call")
 	}
-	if call.ID != "" {
-		if previous.id != "" && previous.id != call.ID {
-			return previous, errors.New("changed tool call id")
+	if id != "" {
+		if previous.id != "" && previous.id != id {
+			return previous, fmt.Errorf("%w: changed tool call id", ErrDecryptionFailed)
 		}
-		previous.id = call.ID
+		previous.id = id
 	}
 	if name != "" {
 		if previous.name != "" && previous.name != name {
-			return previous, errors.New("changed tool function name")
+			return previous, fmt.Errorf("%w: changed tool function name", ErrDecryptionFailed)
 		}
 		previous.name = name
 	}
-	previous.hasType = previous.hasType || call.Type != nil
+	previous.hasType = previous.hasType || kind == "function"
 	previous.hasArguments = previous.hasArguments || arguments
-	if !stream && !previous.complete() {
-		return previous, errors.New("incomplete buffered function call")
+	if !stream {
+		if err := previous.checkComplete(); err != nil {
+			return previous, err
+		}
 	}
-	return previous, nil
+	return previous, schemaErr
 }
 
 func (s *ACIv2Session) decryptV21Tools(raw json.RawMessage, prefix, id string, updates map[uint64]v21ToolIdentity) (json.RawMessage, error) {
@@ -268,19 +312,30 @@ func (s *ACIv2Session) decryptV21Tools(raw json.RawMessage, prefix, id string, u
 	if json.Unmarshal(raw, &calls) != nil {
 		return nil, errors.New("invalid tool calls")
 	}
+	var schemaErr error
 	for i, rawCall := range calls {
 		var call v21ResponseCall
 		unknown, _, err := jsonstrict.Unmarshal(rawCall, &call)
+		if _, badType := errors.AsType[*json.UnmarshalTypeError](err); badType || IsJSONNull(rawCall) {
+			// A partial decode cannot establish an argument path.
+			schemaErr = errors.New("invalid function call structure")
+			continue
+		}
 		if err != nil || len(unknown) > 0 {
-			return nil, errors.New("invalid function call")
+			return nil, fmt.Errorf("%w: ambiguous or unsupported function call", ErrDecryptionFailed)
 		}
 		index := ACIv21Index(call.Index, i)
 		if _, dup := updates[index]; dup {
-			return nil, errors.New("duplicate tool call index")
+			return nil, fmt.Errorf("%w: duplicate tool call index", ErrDecryptionFailed)
 		}
 		identity, err := call.identity(s.v21.tools[index], s.v21.stream)
-		if err != nil {
+		if errors.Is(err, ErrDecryptionFailed) {
 			return nil, err
+		}
+		// Missing metadata does not prevent checking this index and
+		// any supplied ciphertext. Updates stay local until success.
+		if err != nil {
+			schemaErr = err
 		}
 		updates[index] = identity
 		if s.v21.stream || len(call.Index) > 0 {
@@ -294,10 +349,16 @@ func (s *ACIv2Session) decryptV21Tools(raw json.RawMessage, prefix, id string, u
 			}
 			call.Function.Arguments = args["arguments"]
 		}
+		if schemaErr != nil {
+			continue
+		}
 		calls[i], err = json.Marshal(call)
 		if err != nil {
 			return nil, errors.New("cannot encode decrypted function call")
 		}
+	}
+	if schemaErr != nil {
+		return nil, schemaErr
 	}
 	return json.Marshal(calls)
 }
@@ -320,21 +381,21 @@ func (s *ACIv2Session) decryptV21Value(obj map[string]json.RawMessage, key, fiel
 	}
 	var ciphertext string
 	if json.Unmarshal(raw, &ciphertext) != nil {
-		return errors.New("expected encrypted string")
+		return fmt.Errorf("%w: expected encrypted string", ErrDecryptionFailed)
 	}
 	plain, err := s.openV21(ciphertext, field, id)
 	if err != nil {
-		return fmt.Errorf("cannot decrypt %s", field)
+		return fmt.Errorf("%w: cannot decrypt %s", ErrDecryptionFailed, field)
 	}
 	defer clear(plain)
 	if key == "logprobs" {
 		if err := ValidateACIJSON(plain); err != nil || !validV21Logprobs(plain) {
-			return errors.New("invalid encrypted log probabilities")
+			return fmt.Errorf("%w: invalid encrypted log probabilities", ErrDecryptionFailed)
 		}
 		obj[key] = append(json.RawMessage(nil), plain...)
 	} else {
 		if !utf8.Valid(plain) {
-			return errors.New("invalid UTF-8 in response field")
+			return fmt.Errorf("%w: invalid UTF-8 in response field", ErrDecryptionFailed)
 		}
 		out, err := json.Marshal(string(plain))
 		if err != nil {

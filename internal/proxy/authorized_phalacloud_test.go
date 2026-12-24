@@ -37,6 +37,9 @@ const authorizedSessionID = "4d849e211f7078bd8d27a748a7ac0ddfe164d2ef5c0e29e6e30
 type phalaCase struct {
 	v21, wrongVersion, reorder, tamperMAC bool
 	duplicateDigest                       bool
+	firstEvent                            string
+	signedDelta                           map[string]any
+	wantDecryptionFailure                 bool
 	wantReceipt, wantRewrite              exchangeCounts
 	name                                  string
 	served                                string // X-ACI-Keyset-Digest; "" for none
@@ -149,10 +152,20 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 		failure := exchangeCounts{EnforcedFailures: 1}
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
 		for _, tc := range []phalaCase{
+			{name: "v2 malformed JSON", firstEvent: "{", served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
+			{name: "v2 malformed JSON reassembly", firstEvent: "{", plain: true, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
+			{name: "v2 clear content", firstEvent: `{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"plaintext-answer"}}]}`, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
+			{name: "v2 malformed JSON with signed tail", tailAfterFirst: "data: {\n\n", signTail: true, served: testKeysetA, wantErr: true, wantRelayed: true, wantReceiptGET: true, wantReceipt: pass, wantRewrite: allowed},
+			{name: "v2.1 mixed stream", v21: true, signedDelta: map[string]any{"content": "clear", "tool_calls": 7}, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
+			{name: "v2.1 mixed reassembly", plain: true, v21: true, signedDelta: map[string]any{"tool_calls": []any{7, map[string]any{"function": map[string]any{"arguments": "clear"}}}}, served: testKeysetA, wantErr: true, ended: true, wantDecryptionFailure: true, wantNoReceiptGET: true},
+			{name: "v2.1 schema only", v21: true, signedDelta: map[string]any{"tool_calls": 7}, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
+			{name: "v2.1 schema only reassembly", plain: true, v21: true, signedDelta: map[string]any{"tool_calls": 7}, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
+			{name: "v2.1 empty data", v21: true, firstEvent: " ", served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
+			{name: "v2 null choice", firstEvent: `{"id":"chat","choices":[null]}`, served: testKeysetA, wantErr: true, wantNoReceiptGET: true},
 			{name: "v2.1 stream", v21: true, served: testKeysetA, wantReceiptGET: true, wantRelayed: true, wantReceipt: pass, wantRewrite: allowed},
 			{name: "v2.1 reassembly", v21: true, plain: true, served: testKeysetA, wantReceiptGET: true, wantRelayed: true, wantReceipt: pass, wantRewrite: allowed},
 			{name: "v2.1 version mismatch", v21: true, wrongVersion: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
-			{name: "v2.1 metadata MAC", v21: true, tamperMAC: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
+			{name: "v2.1 metadata MAC", v21: true, tamperMAC: true, wantDecryptionFailure: true, served: testKeysetA, wantErr: true, ended: true, wantNoReceiptGET: true},
 			{name: "v2.1 reordered events", v21: true, reorder: true, served: testKeysetA, wantErr: true, ended: true, wantRelayed: true, wantReceipt: failure, wantReceiptGET: true},
 			{name: "v2.1 reordered held events", v21: true, plain: true, reorder: true, served: testKeysetA, wantErr: true, ended: true, wantReceipt: failure, wantReceiptGET: true},
 			{name: "v2.1 other request", v21: true, plain: true, served: testKeysetA, wantErr: true, wantReceipt: failure, wantReceiptGET: true, receipt: func(r *aciv2test.Receipt) { r.Request = []byte("{}") }},
@@ -263,6 +276,7 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "client leaves, a large honest tail within the drain bound", served: testKeysetA, clientCancelOn: "Hel", tailAfterFirst: ": x\n\n", laterTail: largeSignedTail, signTail: true, wantErr: true, wantReceiptGET: true},
 			// After [DONE] upstream reached its end, so the receipt is still
 			// checked, under the server's context, and verifies.
+			{name: "client cancels during buffered delivery", plain: true, served: testKeysetA, clientCancelOn: "Hello", wantErr: true, wantRelayed: true, wantReceiptGET: true, wantReceipt: pass, wantRewrite: allowed},
 			{name: "client hangs up after [DONE]", served: testKeysetA, clientCancelOn: "[DONE]", wantErr: true, wantRelayed: true, wantReceiptGET: true},
 			{name: "caller deadline during the stream", served: testKeysetA, pauseAfterFirst: true, callerDeadline: 300 * time.Millisecond, wantErr: true, wantRelayed: true, wantReceiptGET: true},
 		} {
@@ -368,9 +382,19 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 			t.Errorf("messages.0.content = %q, %v", got, err)
 		}
 		var stream string
-		if tc.roleOnly {
+		switch {
+		case tc.signedDelta != nil:
+			event := map[string]any{"id": "chatcmpl-1", "choices": []any{map[string]any{"index": 0, "delta": tc.signedDelta}}}
+			gw.SignEvent(req, event)
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			stream = "data: " + string(raw) + "\n\ndata: [DONE]\n\n"
+		case tc.roleOnly:
 			stream = `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
-		} else {
+		default:
 			stream = gw.Stream(req, "chatcmpl-1", []string{"Hel", "lo"}, true)
 		}
 		// The gateway hashes the request with the plaintext restored in
@@ -413,6 +437,8 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 // Change only the delivered bytes after signing the original response.
 func alterPhalaStream(header http.Header, tc *phalaCase, stream string) string {
 	switch {
+	case tc.firstEvent != "":
+		return "data: " + tc.firstEvent + "\n\ndata: [DONE]\n\n"
 	case tc.wrongVersion:
 		header.Set("X-E2ee-Version", "2")
 	case tc.tamperMAC:
@@ -685,6 +711,8 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	if tc.slowReader {
 		w = &slowRecorder{inferenceRecorder: rec, after: "Hel"}
 	}
+	stats := server.authorizedStats(input)
+	recordTokPerSec(stats, e2ee.StreamStats{Tokens: 17, Duration: 500 * time.Millisecond})
 	started := time.Now()
 	_, err = server.inferAuthorized(ctx, w, input)
 	if elapsed := time.Since(started); tc.maxElapsed > 0 && elapsed > tc.maxElapsed {
@@ -694,9 +722,38 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 	}
 	checkPhalaResponse(t, tc, rec, receiptGETs.Load())
-	checkPhalaOutcomes(t, tc, server.authorizedStats(input).exchange.snapshot())
+	checkPhalaMetrics(t, tc, stats)
+	checkPhalaAuthorization(t, tc, server, key, value.generation, err)
+}
+
+func checkPhalaMetrics(t *testing.T, tc *phalaCase, stats *modelStats) {
+	t.Helper()
+	checkPhalaOutcomes(t, tc, stats.exchange.snapshot())
+	sample := stats.lastThroughput.Load()
+	if sample == nil {
+		t.Fatal("missing throughput measurement")
+	}
+	if tc.wantErr {
+		if sample.tokens != 17 || sample.durationMs != 500 {
+			t.Error("failed response replaced the previous throughput measurement")
+		}
+	} else if got := sample.tokens; got != 2 {
+		t.Errorf("token estimate = %d, want two chunks", got)
+	}
+}
+
+func checkPhalaAuthorization(t *testing.T, tc *phalaCase, server *Server, key provider.AuthorizationKey, generation authorizationGeneration, err error) {
+	t.Helper()
+	if tc.signedDelta != nil || tc.firstEvent != "" || tc.tamperMAC || tc.signTail {
+		if got := errors.Is(err, e2ee.ErrDecryptionFailed); got != tc.wantDecryptionFailure {
+			t.Errorf("decryption failure = %v, want %v", got, tc.wantDecryptionFailure)
+		}
+		if got := server.negCache.IsBlocked(key.ProviderName(), key.EvidenceScope().SingleflightKey()); got != tc.wantDecryptionFailure {
+			t.Errorf("cooldown = %v, want %v", got, tc.wantDecryptionFailure)
+		}
+	}
 	current, ok := server.authorizations.acquire(key)
-	if gotEnded := !ok || current.generation != value.generation; gotEnded != tc.ended {
+	if gotEnded := !ok || current.generation != generation; gotEnded != tc.ended {
 		t.Errorf("generation ended = %v, want %v", gotEnded, tc.ended)
 	}
 }

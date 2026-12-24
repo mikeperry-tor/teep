@@ -47,6 +47,7 @@ type authorizedResponse struct {
 	upstream         *upstreamResult
 	blocked          *attestation.VerificationReport
 	relayDiagnostics []slog.Attr
+	streamStats      e2ee.StreamStats
 	retryReason      string
 }
 
@@ -378,7 +379,12 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 		defer cancelDeadline()
 	}
 	defer context.AfterFunc(ctx, cancelRelay)()
-	if err := s.relayAuthorized(ctx, relayCtx, w, input, &result); err != nil {
+	err = s.relayAuthorized(ctx, relayCtx, w, input, &result)
+	// Publish ACI throughput only after the receipt and client writes succeed.
+	if err == nil || !input.provider.ACISessions {
+		recordTokPerSec(s.authorizedStats(input), result.streamStats)
+	}
+	if err != nil {
 		out.summary = append(out.summary, result.relayDiagnostics...)
 		// A client that ends a NEAR request after teep decrypted a
 		// response field, but before teep reads the end of the upstream
@@ -523,7 +529,7 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 			result.relayDiagnostics = responseFailureDiagnostics(progress, writer)
 		}
 	}
-	recordTokPerSec(s.authorizedStats(input), streamStats)
+	result.streamStats = streamStats
 	if errors.Is(err, e2ee.ErrDecryptionFailed) {
 		invalidate("response_decryption")
 	}
