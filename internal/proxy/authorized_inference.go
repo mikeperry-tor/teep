@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -515,6 +516,12 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 			invalidate("response_decryption")
 		}
 	})
+	// The upstream stream can finish before the final client flush
+	// fails. Select receipt polling only after checking delivery.
+	streamOutput := input.stream && (streamStats.Chunks > 0 || streamStats.Forwarded > 0)
+	if streamOutput {
+		err = cmp.Or(err, writer.check())
+	}
 	switch {
 	case receipt == nil:
 	case err == nil:
@@ -522,7 +529,7 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 		if err == nil && held != nil {
 			err = held.release(w)
 		}
-	case input.stream && (streamStats.Chunks > 0 || streamStats.Forwarded > 0):
+	case streamOutput:
 		// The stream failed after content reached the client: the check
 		// must still run, or the gateway could skip it.
 		s.checkReceiptAfterRelayFailure(clientCtx, input, result, receipt, relayEnding{err: err, downstream: writer.err, upstreamBody: resp.Body, enterTail: ur.EnterTail, draining: ur.Draining, clientEnded: ur.ClientEnded})

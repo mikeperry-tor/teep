@@ -384,8 +384,10 @@ client only from positive evidence:
 After a stream that failed or that the client left, the gateway can delay
 its receipt until its backend reaches its end, so teep retries an HTTP 404
 from the receipt route until the fetch's 30-second bound, with a delay that
-starts at 200 ms and doubles up to 2 seconds. After a stream that ended
-cleanly, the gateway publishes the receipt with the end of the stream, and
+starts at 200 ms and doubles up to 2 seconds. This includes a failed
+final write or flush after upstream EOF. A valid delayed receipt preserves
+the authorization. The delivery failure still fails the request.
+After a stream that ended cleanly, the gateway publishes the receipt with the end of the stream, and
 teep makes 3 attempts 200 ms apart.
 
 A failure is logged at error level (`response receipt check failed`, and
@@ -414,8 +416,9 @@ A response with a 2xx status other than 200 is refused before teep relays
 anything, and the generation ends: teep checks the keyset digest, decrypts
 and checks the receipt only for 200, and a client takes any 2xx for
 success. The gateway passes the status of the model backend through.
-For a stream, a receipt that the gateway does not serve (HTTP 404 on 3
-attempts, another HTTP status, or an ordinary connection failure) ends the
+For a stream, a receipt that the gateway does not serve (HTTP 404 through
+the applicable polling period, another HTTP status, or an ordinary
+connection failure) ends the
 generation too, because the content already went out. For a non-stream
 response, which teep holds until its receipt verifies and which the client
 does not get otherwise, it fails the request and keeps the generation.

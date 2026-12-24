@@ -93,6 +93,9 @@ type phalaCase struct {
 	// downstreamFailOn makes the write to the client fail once the body
 	// written so far contains it.
 	downstreamFailOn string
+	// Fail delivery after upstream EOF and publish a valid receipt only
+	// after the ordinary polling schedule would have ended.
+	failTerminalFlush bool
 	// status answers with this 2xx status and a plaintext body instead of
 	// the encrypted stream.
 	status int
@@ -124,6 +127,16 @@ type phalaCase struct {
 	wantReceiptGET bool
 	wantRelayed    bool
 	ended          bool
+}
+
+type terminalFlushRecorder struct{ *inferenceRecorder }
+
+func (w terminalFlushRecorder) FlushError() error {
+	if strings.Contains(w.Body.String(), "[DONE]") {
+		return io.ErrClosedPipe
+	}
+	w.Flush()
+	return nil
 }
 
 // A Phala Cloud request on the pinned path is encrypted with E2EE v2 to the
@@ -263,6 +276,7 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			// pin decodes it strictly), so no content goes out unchecked; the
 			// generation stays.
 			{name: "request body with a duplicate member", served: testKeysetA, duplicateMember: true, wantErr: true},
+			{name: "terminal flush failure with delayed receipt", served: testKeysetA, failTerminalFlush: true, wantRelayed: true, wantErr: true, wantReceipt: pass, wantRewrite: allowed},
 			{name: "downstream write fails after the first chunk", served: testKeysetA, downstreamFailOn: "Hel", wantErr: true, wantReceiptGET: true},
 			// A client that hangs up, or whose deadline passes, must not end
 			// the authorization that every client shares.
@@ -309,6 +323,26 @@ var (
 	testKeysetB = "sha256:" + strings.Repeat("bb", 32)
 )
 
+func servePhalaReceipt(t *testing.T, w http.ResponseWriter, r *http.Request, tc *phalaCase, receipt *atomic.Pointer[[]byte], receiptGETs *atomic.Int32, started int64) {
+	t.Helper()
+	if count := receiptGETs.Add(1); tc.failTerminalFlush && count <= aci.ReceiptAttempts {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer test" {
+		t.Errorf("receipt GET Authorization %q", r.Header.Get("Authorization"))
+	}
+	if tc.receiptDelay > 0 && time.Since(time.Unix(0, started)) < tc.receiptDelay {
+		http.NotFound(w, r)
+		return
+	}
+	if tc.receiptMissing || receipt.Load() == nil {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = w.Write(*receipt.Load())
+}
+
 // phalaTestGateway answers the chat request of tc and the receipt GET that
 // follows it.
 func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receipt *atomic.Pointer[[]byte], receiptGETs *atomic.Int32) http.HandlerFunc {
@@ -316,22 +350,12 @@ func phalaTestGateway(t *testing.T, gw *aciv2test.Gateway, tc *phalaCase, receip
 	var started atomic.Int64
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == aci.ReceiptsPath+"/rcpt-1" {
-			receiptGETs.Add(1)
-			if r.Header.Get("Authorization") != "Bearer test" {
-				t.Errorf("receipt GET Authorization %q", r.Header.Get("Authorization"))
-			}
-			if tc.receiptDelay > 0 && time.Since(time.Unix(0, started.Load())) < tc.receiptDelay {
-				http.NotFound(w, r)
-				return
-			}
-			if tc.receiptMissing || receipt.Load() == nil {
-				http.NotFound(w, r)
-				return
-			}
-			_, _ = w.Write(*receipt.Load())
+			servePhalaReceipt(t, w, r, tc, receipt, receiptGETs, started.Load())
 			return
 		}
-		started.Store(time.Now().UnixNano())
+		if previous := started.Swap(time.Now().UnixNano()); tc.failTerminalFlush && previous != 0 {
+			t.Error("replayed inference after terminal flush failure")
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
 			t.Error(err)
@@ -711,16 +735,7 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 		tc.hangUp.Store(&cancel)
 	}
 	rec := newInferenceRecorder()
-	var w http.ResponseWriter = rec
-	if tc.clientCancelOn != "" {
-		w = &hangUpRecorder{inferenceRecorder: rec, on: tc.clientCancelOn, cancel: cancel}
-	}
-	if tc.downstreamFailOn != "" {
-		w = &failingRecorder{inferenceRecorder: rec, on: tc.downstreamFailOn}
-	}
-	if tc.slowReader {
-		w = &slowRecorder{inferenceRecorder: rec, after: "Hel"}
-	}
+	w := tc.responseWriter(rec, cancel)
 	stats := server.authorizedStats(input)
 	recordTokPerSec(stats, e2ee.StreamStats{Tokens: 17, Duration: 500 * time.Millisecond})
 	started := time.Now()
@@ -734,6 +749,23 @@ func testAuthorizedPhalaCloud(t *testing.T, authority *testtls.Authority, tc *ph
 	checkPhalaResponse(t, tc, rec, receiptGETs.Load())
 	checkPhalaMetrics(t, tc, stats)
 	checkPhalaAuthorization(t, tc, server, key, value.generation, err)
+}
+
+func (tc *phalaCase) responseWriter(rec *inferenceRecorder, cancel context.CancelFunc) http.ResponseWriter {
+	var w http.ResponseWriter = rec
+	if tc.clientCancelOn != "" {
+		w = &hangUpRecorder{inferenceRecorder: rec, on: tc.clientCancelOn, cancel: cancel}
+	}
+	if tc.failTerminalFlush {
+		w = terminalFlushRecorder{rec}
+	}
+	if tc.downstreamFailOn != "" {
+		w = &failingRecorder{inferenceRecorder: rec, on: tc.downstreamFailOn}
+	}
+	if tc.slowReader {
+		w = &slowRecorder{inferenceRecorder: rec, after: "Hel"}
+	}
+	return w
 }
 
 func runPhalaRelay(ctx context.Context, t *testing.T, server *Server, input *authorizedRequest, tc *phalaCase, w http.ResponseWriter, rec *inferenceRecorder, receiptGETs *atomic.Int32) error {
@@ -759,6 +791,9 @@ func runPhalaRelay(ctx context.Context, t *testing.T, server *Server, input *aut
 		}
 	} else {
 		_, err = server.inferAuthorized(ctx, w, input)
+	}
+	if tc.failTerminalFlush && (!errors.Is(err, io.ErrClosedPipe) || receiptGETs.Load() != aci.ReceiptAttempts+1) {
+		t.Errorf("expected terminal flush failure and delayed receipt, got %d receipt requests", receiptGETs.Load())
 	}
 	return err
 }
