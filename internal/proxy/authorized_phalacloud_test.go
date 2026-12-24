@@ -138,6 +138,7 @@ type phalaCase struct {
 func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
+		aciv2test.CheckReceiptLogs(t)
 		otherResponse := func(r *aciv2test.Receipt) { r.Response = []byte("other") }
 		for _, tc := range []phalaCase{
 			{name: "verified digest", served: testKeysetA, wantRelayed: true},
@@ -147,6 +148,7 @@ func TestAuthorizedPhalaCloudACIv2(t *testing.T) {
 			{name: "no digest", wantErr: true, ended: true},
 			{name: "sessions refused", served: testKeysetA, refuse: true, wantErr: true, ended: true},
 			{name: "no receipt id", served: testKeysetA, noReceiptID: true, wantErr: true, ended: true},
+			{name: "receipt ID mismatch", served: testKeysetA, receipt: func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" }, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served", served: testKeysetA, receiptMissing: true, wantErr: true, wantRelayed: true, ended: true},
 			{name: "receipt not served, non-stream", served: testKeysetA, plain: true, receiptMissing: true, wantErr: true},
 			{name: "receipt of other response", served: testKeysetA, receipt: otherResponse, wantErr: true, wantRelayed: true, ended: true},

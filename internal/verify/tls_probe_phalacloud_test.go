@@ -195,6 +195,7 @@ func (p *probeGateway) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func TestStandalonePhalaCloudProbe(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
+		aciv2test.CheckReceiptLogs(t)
 		gw := &probeGateway{t: t, gw: aciv2test.New(t), digest: "sha256:" + strings.Repeat("aa", 32)}
 		upstream := authority.NewTLSServer(t, gw)
 		defer upstream.Close()
@@ -277,6 +278,7 @@ func TestStandalonePhalaCloudProbe(t *testing.T) {
 				p.receipt = func(r *aciv2test.Receipt) { r.ServedAt = probeSessionExpires + 1 }
 			}, "outside the period", true},
 			{"no receipt id", func(p *probeGateway) { p.noReceiptID = true }, "X-Receipt-Id", true},
+			{"receipt ID mismatch", func(p *probeGateway) { p.receipt = func(r *aciv2test.Receipt) { r.ID = "rcpt-wrong-body" } }, "served receipt", true},
 			{"receipt not served", func(p *probeGateway) { p.receiptMissing = true }, "HTTP 404 after 3 attempts", true},
 			{"receipt route error", func(p *probeGateway) { p.receiptStatus = http.StatusInternalServerError }, "HTTP 500", true},
 			{"receipt route forbidden", func(p *probeGateway) { p.receiptStatus = http.StatusForbidden }, "HTTP 403", true},
@@ -409,6 +411,11 @@ func completedReceiptFactor(t *testing.T, got *standaloneProbe, err error) attes
 	completeTLSInference(&outcome, err)
 	for _, f := range outcome.report.Factors {
 		if f.Name == attestation.FactorACIReceiptVerified {
+			for _, marker := range []string{"rcpt-1", "rcpt-wrong-body", "private_receipt_member"} {
+				if strings.Contains(f.Detail, marker) {
+					t.Error("receipt marker in report")
+				}
+			}
 			return f
 		}
 	}
