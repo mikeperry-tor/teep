@@ -56,6 +56,15 @@ func NewHTTPClientWithBudget(timeout time.Duration, budget *SocketBudget, ctEnab
 	return client
 }
 
+// NewProbeClient owns one probe. Cancellation stops new dials. The caller
+// must close the pool after the response, even if the request failed.
+func NewProbeClient(ctx context.Context, timeout time.Duration) *http.Client {
+	pool := newPoolForContext(ctx, NewSocketBudget(MaxConnectionsPerHost))
+	client := NewHTTPClientWithTransport(timeout, pool.Transport, true)
+	client.Transport = WrapLogging(pool)
+	return client
+}
+
 // budgetedPool records the sockets of a transport that consumes a shared
 // socket budget. http.Transport.CloseIdleConnections does not close an HTTP/2
 // connection that a dial adds to the pool after cleanup ran. That connection
@@ -73,6 +82,10 @@ type budgetedPool struct {
 // newBudgetedPool returns a pool whose Transport the caller configures before
 // the first request.
 func newBudgetedPool(budget *SocketBudget) *budgetedPool {
+	return newPoolForContext(context.Background(), budget)
+}
+
+func newPoolForContext(parent context.Context, budget *SocketBudget) *budgetedPool {
 	if budget == nil {
 		panic("socket budget is required")
 	}
@@ -84,7 +97,7 @@ func newBudgetedPool(budget *SocketBudget) *budgetedPool {
 		// fails immediately in shared physical-socket admission.
 		transport.MaxConnsPerHost = min(budget.limit, budget.pooledLimit)
 	}
-	stopped, stop := context.WithCancel(context.Background())
+	stopped, stop := context.WithCancel(parent)
 	pool := &budgetedPool{Transport: transport, stop: stop}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		pool.dialing.RLock()
