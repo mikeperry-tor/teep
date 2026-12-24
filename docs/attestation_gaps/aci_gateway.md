@@ -6,15 +6,15 @@ Venice, Phala Cloud, and NanoGPT route some TEE models through one shared, hardw
 
 ## The Problem
 
-When a user sends a prompt to one of these models, hardware attestation covers the shared gateway, not the downstream inference host that processes the prompt. The shared gateway routes and fails over across multiple inference backends, and the provider relays consolidate user accounts, billing, and model catalogs, at the cost of terminating encryption at multi-tenant infrastructure, placing unattested provider relays in the plaintext or metadata path on Venice and NanoGPT, and hiding the inference host from the client. Relayed GPU evidence proves that genuine GPUs answered a challenge, but nothing in the gateway report proves which host holds those GPUs or what software runs on them — and for some models, no GPU evidence is sent at all. The remediations below preserve shared-gateway routing and consolidated billing while exposing upstream verification and keeping plaintext out of unattested relays.
+When a user sends a prompt to one of these models, hardware attestation covers the shared gateway, not the downstream inference host that processes the prompt. The shared gateway routes and fails over across multiple inference backends, and the provider relays consolidate user accounts, billing, and model catalogs, at the cost of terminating encryption at multi-tenant infrastructure, placing unattested provider relays in the plaintext or metadata path on Venice and NanoGPT, and hiding the inference host from the client. Relayed GPU evidence proves that genuine GPUs answered a challenge, but nothing in the gateway report proves which host holds those GPUs or what software runs on them — and two November 2026 Venice samples lacked GPU evidence. The remediations below preserve shared-gateway routing and consolidated billing while exposing upstream verification and keeping plaintext out of unattested relays.
 
 The three providers also reach the shared gateway through different topologies. Phala Cloud clients connect directly to the gateway over pinned TLS with gateway-terminated E2EE v2, while Venice and NanoGPT clients connect to the provider's own servers, which then call the gateway.
 
 | Provider | Client Path | E2EE to Gateway | Upstream Evidence | Main Remaining Risk |
 | --- | --- | --- | --- | --- |
 | Phala Cloud | Direct to `tee.redpill.ai` (SPKI-pinned TLS, TEE-only) | Yes (E2EE v2 + signed receipts) | Gateway-attested session snapshots (auditable and pinnable) | Upstream evidence is a snapshot, not client-challenged; stream content precedes its receipt; models routed to the NEAR AI gateway have no model host or GPU evidence |
-| Venice | Via `api.venice.ai` (attestation via `api.redpill.ai`, not TEE-only; inference host unobserved) | Venice E2EE (message content only; headers unauthenticated, no receipts) | None (relayed GPU evidence omitted on some models) | Unattested inference host; Venice relays requests, sees non-content fields, and can substitute the client response key |
-| NanoGPT | Via `nano-gpt.com` (attestation via `api.redpill.ai`, not TEE-only; inference host unobserved) | Not forwarded by relay | None (relayed GPU evidence on working models) | NanoGPT reads plaintext requests and responses; unattested inference host; clients cannot fetch receipts |
+| Venice | Via `api.venice.ai` (reported attestation hostname `api.redpill.ai`, forwarding policy unverified; inference host unobserved) | Venice E2EE (message content only; headers unauthenticated, no receipts) | None (relayed GPU evidence omitted in November 2026 samples) | Unattested inference host; Venice relays requests, sees non-content fields, and can substitute the client response key |
+| NanoGPT | Via `nano-gpt.com` (reported attestation hostname `api.redpill.ai`, forwarding policy unverified; inference host unobserved) | Not forwarded by relay | None (relayed GPU evidence on working models) | NanoGPT reads plaintext requests and responses; unattested inference host; clients cannot fetch receipts |
 
 When a client runs every check available today, it proves that the gateway is a genuine TDX CVM whose hardware quote binds its signing key and fresh client challenge, and whose keys come from a pinned key-release authority for the pinned gateway application. However, clients do not verify which code images the gateway runs, and only Phala Cloud gives clients auditable upstream session records and signed receipts.
 
@@ -27,10 +27,10 @@ Each gap below identifies what is exposed, who can exploit it, how the attack wo
 #### Unattested Inference Host and Missing GPU Evidence
 
 - **Exposure:** Full plaintext prompts and responses on the inference host.
-- **Attacker:** The operator of a downstream inference host, a provider (Venice) that omits GPU evidence when composing the attestation response, or whoever controls the gateway's routing configuration on Phala Cloud.
+- **Attacker:** The operator of a downstream inference host, a relay that can omit GPU evidence when composing the attestation response, or whoever controls the gateway's routing configuration on Phala Cloud.
 - **Attack:** Read prompts and responses in plaintext on the inference host, or serve prompts from a machine without verified confidential GPUs. On Phala Cloud, route a model only to the NEAR AI gateway, so that its session list holds only sessions of that gateway, whose evidence covers neither the model host nor its GPUs; a model that teep verified with a model host session before is then served through an unattested host.
 - **Current controls:** On Phala Cloud (`tee.redpill.ai`), the attested gateway code verifies TEE upstreams and clients can audit and pin a bounded set of upstream session snapshots.
-- **Control gap:** On Venice and NanoGPT, the client receives no upstream session evidence, and Venice omits GPU evidence on some models; even on Phala Cloud, upstream evidence is a gateway-recorded snapshot rather than a response to the client's own challenge. On Phala Cloud, a model whose session list holds only NEAR AI gateway sessions passes every enforced factor: `aci_session_host_attested` fails for it and is allowed to fail by default, so the report states the gap but teep serves the request. The routing configuration that decides the session list is not measured (see [Inference Host and Upstream Gaps](#inference-host-and-upstream-gaps)).
+- **Control gap:** On Venice and NanoGPT, the client receives no upstream session evidence, and the November 2026 Venice fixtures omit GPU evidence; even on Phala Cloud, upstream evidence is a gateway-recorded snapshot rather than a response to the client's own challenge. On Phala Cloud, a model whose session list holds only NEAR AI gateway sessions passes every enforced factor: `aci_session_host_attested` fails for it and is allowed to fail by default, so the report states the gap but teep serves the request. The routing configuration that decides the session list is not measured (see [Inference Host and Upstream Gaps](#inference-host-and-upstream-gaps)).
 
 #### Relay Exposure on Venice and NanoGPT
 
@@ -73,7 +73,7 @@ optional lookups and reports the missing host digests as a failure of
 
 ### Operational Impact
 
-- Proof of Cloud outages and missing GPU evidence on Venice models force verifiers to waive those checks to avoid blocking affected models on the shared gateway. Enforced upstream session checks on Phala Cloud block a model when none of its sessions passes the audit (for example, every session uses an unsupported verifier type), and enforced GPU checks on NanoGPT block affected models when GPU evidence is empty.
+- Proof of Cloud outages and missing GPU evidence in November 2026 Venice samples force verifiers to waive those checks to avoid blocking affected models on the shared gateway. Enforced upstream session checks on Phala Cloud block a model when none of its sessions passes the audit (for example, every session uses an unsupported verifier type), and enforced GPU checks on NanoGPT block affected models when GPU evidence is empty.
 - Gateway image updates change hardware boot and firmware measurements, blocking clients that pin compiled allowlists until the verifier updates its policy.
 
 ---
@@ -87,7 +87,7 @@ flowchart LR
     PC["Phala Cloud Client"] -->|"Direct SPKI-pinned TLS + E2EE v2<br/>/v1/aci/attestation (TEE-only)"| TeeHost["tee.redpill.ai<br/>(private-ai-gateway CVM)"]
     VC["Venice Client"] -->|"TLS + Venice E2EE"| VRelay["api.venice.ai<br/>(unattested relay)"]
     NC["NanoGPT Client"] -->|"TLS (plaintext default)"| NRelay["nano-gpt.com<br/>(unattested relay)"]
-    VRelay -->|"attestation via compatibility route<br/>/v1/attestation/report"| ApiHost["api.redpill.ai<br/>(not TEE-only; inference host unobserved)"]
+    VRelay -->|"attestation via compatibility route<br/>/v1/attestation/report"| ApiHost["api.redpill.ai<br/>(reported hostname, inference host unobserved)"]
     NRelay -->|"attestation via compatibility route<br/>/v1/attestation/report"| ApiHost
     TeeHost --- GW["Shared TDX Gateway CVM<br/>(num_gpus: 0, serving: aggregator)"]
     ApiHost --- GW
@@ -102,7 +102,7 @@ flowchart LR
   - **Venice** wraps the compatibility report with provider echo fields (`nonce`, `model`, `upstream_model`, `verified`).
   - **NanoGPT** returns the compatibility report with no echo fields and an `all_attestations` list containing one copy of the top-level report.
 - **Two REPORTDATA schemes:** `/v1/aci/attestation` (Phala Cloud) binds `SHA-256` of the ACI/1 §3.2 statement over `workload_keyset_digest` and the client nonce, hardware-binding every keyset field. The compatibility route `/v1/attestation/report` (Venice, NanoGPT) uses dstack's layout binding only the `keccak256` signing-key address and client nonce (leaving `not_after`, `subject`, and `tls_public_keys` self-asserted) while relaying upstream GPU evidence.
-- **Host-selected TLS binding, shared TLS keys, and TEE-only hostnames:** The gateway terminates TLS inside the CVM for `tee.redpill.ai`, `inference.phala.com`, and `api.redpill.ai` — unlike NEAR Cloud's model-terminated E2EE (see [NEAR Cloud Gateway Integrity](near_gateway_integrity.md#encryption-modes-on-near-cloud)), ACI/1 E2EE v2 terminates at the gateway itself. In the live `app_compose`, `dstack-ingress` sets `DETERMINISTIC_TLS_KEY: "true"`, deriving one shared TLS private key per domain from `dstack-kms` across all gateway replicas (see [Dstack KMS Key Custody, Gap 3](dstack_kms_key_custody.md#gap-3-shared-keys-across-replicas-and-models-hide-unlisted-key-holders)). The gateway sets `downstream_tls_binding` to the key for whichever hostname received the attestation request. Only `tee.redpill.ai` and `inference.phala.com` are in measured `tee_only_domains` (fail-closed TEE upstream verification); `api.redpill.ai` may route to non-TEE upstreams unless `aci_verified` is set (ACI/1 §1.2, §5.3).
+- **Host-selected TLS binding, shared TLS keys, and TEE-only hostnames:** The gateway terminates TLS inside the CVM for `tee.redpill.ai`, `inference.phala.com`, and `api.redpill.ai` — unlike NEAR Cloud's model-terminated E2EE (see [NEAR Cloud Gateway Integrity](near_gateway_integrity.md#encryption-modes-on-near-cloud)), ACI/1 E2EE v2 terminates at the gateway itself. In the November 2026 Venice fixtures, `dstack-ingress` sets `DETERMINISTIC_TLS_KEY: "true"`, deriving one shared TLS private key per domain from `dstack-kms` across all gateway replicas (see [Dstack KMS Key Custody, Gap 3](dstack_kms_key_custody.md#gap-3-shared-keys-across-replicas-and-models-hide-unlisted-key-holders)). The gateway sets `downstream_tls_binding` to the key for whichever hostname received the attestation request. The [November fixtures](../../internal/integration/testdata/current/venice_aci/) list only `tee.redpill.ai` and `inference.phala.com` in `tee_only_domains` at revision `e9b6ae8a`. The [December samples](../plans/venice_2026-12-24/README.md) name revision `a4b52d38` and omit this setting. Neither observation establishes the current forwarding policy.
 - **dstack identity and KMS key custody:** RTMR3 records the authenticated `"app-id"` runtime event, and `MRConfigID` binds `app_compose`: version 1 holds `sha256(app_compose)`, and version 3 (dstack 0.6) holds the hash of the dstack launch document that contains it (`attestation.VerifyGatewayComposeBinding`; see [Dstack Integrity Chain](dstack_integrity.md#rtmr3-replayable-from-event-log-already-verified)). Each workload key carries a two-signature secp256k1 chain over `keccak256`: the app key signs `{purpose}:{compressed kms_public_key}`, and the KMS root signs `dstack-kms-issued:` || `app_id` || compressed app key. In Phala's deployment, key release is governed by Phala's on-chain `KmsAuth` / `DstackKms` contract — though `dstack-kms` itself delegates authorization to a configurable `AuthApi::Webhook` or `AuthApi::Dev` rather than mandating an on-chain contract (see [Dstack KMS Key Custody](dstack_kms_key_custody.md#1-what-dstack-kms-enforces-locally-vs-what-it-delegates)).
 
 ---
@@ -121,7 +121,7 @@ This section summarizes what any remote verifier can independently verify today 
 | Gateway TLS SPKI pinning | Verified & pinned (`tee.redpill.ai`) | Not applicable (connects to `api.venice.ai`) | Not applicable (connects to `nano-gpt.com`) |
 | Upstream attested sessions | Audited (bounded set) & pinned (`aci_session_ids`) | Not served / not verified | Not served / not verified |
 | Signed per-request receipts + `X-ACI-Keyset-Digest` | Verified on every HTTP 200 response | Not served / not verified | Not accessible (reseller API key) |
-| Relayed NVIDIA GPU SPDM/EAT evidence | None in report | Verified when present; omitted on some models | Verified when present (empty `evidence_list` fails) |
+| Relayed NVIDIA GPU SPDM/EAT evidence | None in report | Verified when present; omitted in November 2026 samples | Verified when present (empty `evidence_list` fails) |
 
 Key verified cryptographic bindings:
 - **Gateway hardware and freshness:** Intel TDX quote signature, certificate chain, debug-bit rejection, and RTMR0–3 event-log replay authenticate the gateway VM and its `"app-id"` and `MRConfigID` (which binds `sha256(app_compose)`). Freshness comes from the client nonce in REPORTDATA (plus echoed nonce on Venice and GPU EAT nonce on NanoGPT).
@@ -145,7 +145,7 @@ Key verified cryptographic bindings:
 | Phala Cloud (2026-10-29) | `tee.redpill.ai` | `tee.redpill.ai` | Yes |
 | NanoGPT (2026-10-29) | `nano-gpt.com` | `api.redpill.ai` | No |
 
-Venice and NanoGPT fetched attestation through non-TEE-only `api.redpill.ai`; clients cannot observe which hostname they use for inference or whether they set `aci_verified`.
+The relay responses reported `api.redpill.ai`. Clients cannot authenticate this field or observe which hostname the relay uses for inference or whether it sets `aci_verified`.
 
 ### Inference Host and Upstream Gaps
 
@@ -212,10 +212,10 @@ These fixes are complementary and divide by owner.
 ### Provider-Side Changes
 
 - **Ship a pre-built, digest-pinned aggregator image (Gateway):** Replace the runtime build-in-TEE `private-ai-launcher` (`apt-get` + `rustup`) with a pre-built, digest-pinned aggregator image (as `entrypoint.sh:49-53` recommends) so `MRConfigID` commits directly to the executed gateway binary.
-- **Expose attested sessions and receipts to end users (Venice, NanoGPT):** Forward attested session lists and signed receipts (and use a TEE-only hostname `tee.redpill.ai` / `inference.phala.com` or set `aci_verified`) so clients can audit and pin TEE upstreams as on Phala Cloud.
-- **Deploy E2EE v2.1 and forward E2EE unchanged (Gateway, Venice, NanoGPT):** Upgrade the live gateway beyond `8d0018f8` (captured keysets advertise only `["2"]`) to a release supporting E2EE v2.1 (binding the client's reply key and clear fields; see [ACI/1 Specification, Remediation](aci_specification.md#remediation)), and preserve E2EE v2/v2.1 request and response headers through Venice and NanoGPT relays so models serve with authenticated E2EE enabled.
+- **Expose attested sessions and receipts to end users (Venice, NanoGPT):** Forward attested session lists and signed receipts with proof of TEE-only forwarding so clients can audit and pin TEE upstreams as on Phala Cloud.
+- **Deploy E2EE v2.1 and forward E2EE unchanged (Gateway, Venice, NanoGPT):** The November 2026 Venice fixtures advertised only `["2"]`. Demonstrate an authenticated E2EE v2.1 exchange (binding the client's reply key and clear fields; see [ACI/1 Specification, Remediation](aci_specification.md#remediation)), and preserve E2EE v2/v2.1 request and response headers through Venice and NanoGPT relays so models serve with authenticated E2EE enabled.
 - **Emit canonical ACI/1 §3.2 REPORTDATA (Venice, NanoGPT):** Relay `/v1/aci/attestation` (binding `workload_keyset_digest`) so `not_after`, `subject`, and `tls_public_keys` are hardware-bound.
-- **Include GPU evidence consistently (Venice):** Stop omitting `nvidia_payload` on Venice ACI/1 models so GPU verification can be enforced.
+- **Include GPU evidence consistently (Venice):** Maintain coverage of `nvidia_payload` on Venice ACI/1 models so GPU verification can be enforced.
 - **Authenticate streams incrementally (Gateway / ACI/1):** Add per-chunk stream authentication or partial-stream receipts on cancellation (see [ACI/1 Specification, Remediation](aci_specification.md#remediation)).
 
 ### Verifier-Side Changes
@@ -273,6 +273,26 @@ flag must agree with the presence of a nonempty payload. Neither flag
 proves that a TEE ran the model. Teep verifies GPU evidence separately.
 The gateway quote does not authenticate the claimed build output or
 establish [CPU and GPU binding](gpu_cpu_binding.md).
+
+The 2026-12-24 [Venice compatibility report](../plans/venice_2026-12-24/aci/report.txt)
+for `e2ee-qwen-2-5-7b-p` recorded sixteen allowed failures under the defaults.
+Gateway boot and compose checks passed. The gateway registry check skipped
+because only two of three required peers responded.
+
+| Allowed failures | Consequence |
+| --- | --- |
+| `tee_quote_present`, `tee_quote_structure`, `tee_cert_chain`, `tee_quote_signature`, `tee_debug_disabled`, `tee_reportdata_binding` | No inference host quote establishes host identity, debug state or key binding. The gateway quote authenticates the gateway key. |
+| `aci_backend_named`, `compose_binding`, `cpu_id_registry`, `cpu_gpu_chain`, `measured_model_weights` | The model echo cannot prove backend selection, host software, registration, GPU location or weights. |
+| `response_schema` | Teep reported unknown fields including the build output hash. The field supplies no verified build provenance. |
+| `component_recognition`, `provider_signer_recognition`, `component_signature_recognition`, `sigstore_verification` | Teep extracted no model repositories, lacked signer policies for `grafana/alloy` and received HTTP 404 on a Sigstore lookup. The gateway compose binding alone cannot establish who published those images. |
+
+All five [December compatibility samples](../plans/venice_2026-12-24/README.md)
+advertised `2.1` and `tee_only: true` and included GPU payloads. These fields
+do not prove X25519 key custody, suite selection or TEE-only forwarding.
+Only the Qwen compatibility and GLM dstack reports tested an encrypted chat.
+Both passed `e2ee_usable`, `nvidia_signature` and `nvidia_nonce_client_bound`.
+The eight other initial samples cover attestation GETs only. The separate
+route extract omits the bodies and cannot authenticate them.
 
 Teep checks repository names for each tier under `component_recognition`.
 The report gives the gateway result even when model evidence is absent.

@@ -15,15 +15,21 @@ Most providers use Intel TDX for CPU attestation and NVIDIA confidential computi
 
 ### Venice AI (E2EE)
 
-Venice returns an ECDH public key (`signing_key`) generated inside the TEE. The proxy:
+Teep uses [Venice v1](docs/providers/venice/venice_support.md) for encrypted
+chat. The TDX quote binds the client nonce and the address of the
+secp256k1 key. The quote covers the model VM on dstack routes and the
+[gateway](docs/attestation_gaps/aci_gateway.md) on ACI/1 compatibility
+routes. The binding does not prove where the private key was generated
+or who else holds a copy.
 
-1. Verifies the TDX quote and NVIDIA attestation.
-2. Confirms the public key is bound to the TDX REPORTDATA via `keccak256(uncompressed_secp256k1_pubkey)` — the last 20 bytes of the keccak256 hash are placed in REPORTDATA alongside the nonce.
-3. Derives a shared secret using ECDH (secp256k1).
-4. Encrypts the request body with AES-256-GCM using the shared secret.
-5. Decrypts the streaming response using the same shared secret.
+Teep uses a fresh ECDH key pair for each message and AES-256-GCM to
+encrypt `messages[].content` (a string or serialized array). **Keep
+confidential data out of tool arguments, reasoning fields and other
+unprotected fields.** The relay can read those fields after TLS termination.
 
-The provider's infrastructure never sees plaintext — only the TEE enclave can decrypt.
+Teep supplies a separate session public key for response content.
+The relay can substitute that key. Successful decryption does not
+authenticate the sender. See [field coverage](docs/api_support.md#venice).
 
 ### NEAR AI Direct (TLS Pinning)
 
@@ -135,7 +141,7 @@ This provides true end-to-end encryption: the shared secret is derived between t
 
 | Provider | Attestation | Channel Security | REPORTDATA Binding |
 |----------|-------------|------------------|--------------------|
-| Venice AI | dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | E2EE (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | dstack: the enclave key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
+| Venice AI | dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | Message content only (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | dstack: the enclave key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
 | NEAR AI Direct | TDX + NVIDIA | TLS pinning (model subdomain) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
 | NEAR AI Cloud | TDX + NVIDIA | TLS pinning (gateway) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
 | NanoGPT | Chutes evidence relayed by NanoGPT: TDX + GPU evidence; dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence | None (plaintext over TLS to NanoGPT). With `e2ee = true`, ACI/1 requires E2EE v2 (secp256k1 ECDH + AES-256-GCM) to the gateway; NanoGPT does not forward it, so no model is served | Chutes evidence: not verifiable (the relayed response carries no `e2e_pubkey`); dstack: the signing key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
@@ -180,9 +186,9 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 | 14 | `tee_tcb_current` | Only `UpToDate` passes for TDX. `SWHardeningNeeded` fails. SEV-SNP requires minimum firmware and microcode versions. |
 | 15 | `tee_tcb_not_revoked` | For TDX, `Revoked` fails. An empty Intel PCS status skips the check. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 | 16 | `nvidia_payload_present` | The attestation response has an NVIDIA payload or GPU evidence. Nothing is verified here. |
-| 17 | `nvidia_signature` | Each GPU's certificate chain verifies to the pinned NVIDIA root and its SPDM ECDSA P-384 signature covers the expected requester nonce (EAT payload or direct SPDM evidence). Allowed to fail by default for Venice ACI/1, whose response carries no GPU evidence. |
+| 17 | `nvidia_signature` | Each GPU's certificate chain verifies to the pinned NVIDIA root and its SPDM ECDSA P-384 signature covers the expected requester nonce (EAT payload or direct SPDM evidence). Venice ACI/1 allows failure by default. GPU evidence varies by response. |
 | 18 | `nvidia_claims` | NVIDIA EAT: the top-level nonce matches the client nonce and the evidence verified; fails otherwise; not applicable to direct SPDM evidence, which carries no claims. Architecture, GPU count, driver version and confidential computing mode are not checked. |
-| 19 | `nvidia_nonce_client_bound` | Nonce in NVIDIA EAT payload matches submitted nonce. Proves GPU attestation is fresh. Allowed to fail by default for Venice ACI/1, whose response carries no GPU evidence. |
+| 19 | `nvidia_nonce_client_bound` | Nonce in NVIDIA EAT payload matches submitted nonce. Proves GPU attestation is fresh. Venice ACI/1 allows failure by default. GPU evidence varies by response. |
 | 20 | `nvidia_nras_verified` | NVIDIA NRAS RIM measurement comparison passed. Complements local SPDM verification by checking firmware hashes against NVIDIA's Reference Integrity Manifest. Skipped in `--offline` mode. |
 | 21 | `e2ee_capable` | Enclave public key is a valid secp256k1 uncompressed point suitable for ECDH key exchange. |
 | 22 | `e2ee_usable` | E2EE round-trip succeeded with the verified enclave key. Deferred until after the first live request. |

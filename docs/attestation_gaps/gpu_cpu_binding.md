@@ -467,6 +467,10 @@ Each stage adds a defense layer without removing prior layers, progressing from 
 
 ## Teep Status
 
+The 2026-12-24 Venice default reports for [dstack GLM Flash](../plans/venice_2026-12-24/dstack/report.txt)
+and [ACI compatibility Qwen 2.5 7B](../plans/venice_2026-12-24/aci/report.txt)
+both allowed the failed `cpu_gpu_chain` check. A valid NVIDIA signature and client nonce do not locate the GPU on the quoted machine.
+
 | Gap / Layer | Affected Factor(s) | Current Teep Behavior | Limitation / Next Step |
 | --- | --- | --- | --- |
 | **Gap 1 / Layer 1 (Proof of Cloud)** | `cpu_id_registry`, `gateway_cpu_id_registry` | Queries Proof of Cloud via a 3-peer quorum protocol and validates JWT claims (`quote hash`, `timestamp`, `expiry`, `machine ID`) | **Unverified JWT signature ([#267](https://github.com/13rac1/teep/issues/267)):** teep does not verify the JWT signature, so the last peer in the chain can return a registered answer unsigned by the other peers and teep reports `Pass`. Enforce JWT signature verification, and enforce `cpu_id_registry` once providers achieve registry coverage |

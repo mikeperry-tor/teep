@@ -477,6 +477,10 @@ vLLM provides `VLLM_ENABLE_V1_MULTIPROCESSING=0` (offline single-process schedul
 
 ## Teep Status
 
+The 2026-12-24 Venice default reports for [dstack GLM Flash](../plans/venice_2026-12-24/dstack/report.txt)
+and [ACI compatibility Qwen 2.5 7B](../plans/venice_2026-12-24/aci/report.txt)
+both allowed the failed `measured_model_weights` check. Neither report supplies hashes for the loaded weights. Quote verification cannot identify them.
+
 Teep returns `Fail` for `measured_model_weights`, with detail `"no model weight hashes"`, for every active provider today. On 2026-11-14, the factor failed (allowed by default) on all 100 models that returned a report across seven providers; five additional models returned an attestation error and no report.
 
 ### Per-provider status

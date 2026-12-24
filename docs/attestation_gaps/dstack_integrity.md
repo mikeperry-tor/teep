@@ -318,6 +318,18 @@ Until providers publish signed in-band manifests, verifier operators can reduce 
 
 ## Teep Status
 
+The 2026-12-24 [Venice dstack report](../plans/venice_2026-12-24/dstack/report.txt)
+for `e2ee-glm-5-3-flash` recorded six allowed failures under the defaults.
+`tee_hardware_config` and `tee_boot_config` failed because the RTMR0 and
+RTMR1 values were absent from policy. The verified quote authenticates the
+values without establishing that the operator approved this boot environment.
+`response_schema` flagged unknown fields including compose-manager and OHTTP
+data. The report cannot establish the runtime configuration from those fields.
+`cpu_id_registry` found no registration. Neither [CPU and GPU association](gpu_cpu_binding.md#teep-status)
+(`cpu_gpu_chain`) nor [loaded weights](model_weights.md#teep-status)
+(`measured_model_weights`) passed. Teep verified the quote binding and
+encrypted probe. It skipped `tls_key_binding` on this route.
+
 ### Current Enforcement
 
 When a provider supplies a quote, event log, and compose manifest, teep can check the boot chain and bind the supplied runtime configuration:
