@@ -1951,6 +1951,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			return
 		}
 
+		ms.compatibilityResponse(ctx, s.log(), ar.Report)
 		encrypted := ar.E2EEActive && !rr.e2eeUnconfirmed
 		if observe != nil {
 			observe(nil, encrypted)

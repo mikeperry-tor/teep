@@ -129,9 +129,18 @@ func TestVeniceDecemberReplay(t *testing.T) {
 				return
 			}
 			assertMustPass(t, report, []string{"gateway_tee_reportdata_binding", "aci_key_custody", "gateway_tee_tcb_current", "gateway_tee_tcb_not_revoked", "nvidia_payload_present"})
-			for _, name := range []string{"aci_keyset_binding", "tee_quote_present", "tee_reportdata_binding", "cpu_gpu_chain", "build_transparency_log"} {
+			for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding", "cpu_gpu_chain", "build_transparency_log"} {
 				if f := findFactor(t, report, name); f.Status != attestation.Fail || f.Enforced {
 					t.Errorf("missing allowed failure for %s", name)
+				}
+			}
+			wantResponse := attestation.Skip
+			if positive {
+				wantResponse = attestation.Fail
+			}
+			for _, name := range []string{"aci_receipt_verified", "aci_request_transformation_verified"} {
+				if f := findFactor(t, report, name); f.Enforced || f.Status != wantResponse {
+					t.Errorf("%s = %v enforced %v, want %v allowed", name, f.Status, f.Enforced, wantResponse)
 				}
 			}
 			if mode == "invalid-gpu" {
@@ -142,8 +151,8 @@ func TestVeniceDecemberReplay(t *testing.T) {
 				}
 				return
 			}
-			if report.AllowedFailed != 17 {
-				t.Errorf("ACI allowed failures = %d, want 17", report.AllowedFailed)
+			if report.AllowedFailed != 21 {
+				t.Errorf("ACI allowed failures = %d, want 21", report.AllowedFailed)
 			}
 			assertMustPass(t, report, []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound", "nvidia_nras_verified"})
 		})

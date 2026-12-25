@@ -410,6 +410,7 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 		}
 		return out, err
 	}
+	s.authorizedStats(input).compatibilityResponse(ctx, s.log(), value.report)
 	out.e2eeConfirmed = input.provider.E2EE && e2eeConfirmed(result.upstream.Session, input.endpoint)
 	if out.e2eeConfirmed {
 		s.confirmE2EE(input, value)

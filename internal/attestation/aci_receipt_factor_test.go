@@ -163,3 +163,26 @@ func TestACITransformationPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestACICompatibilityResponseEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		probe *E2EETestResult
+		want  Status
+	}{
+		{"no activity", nil, Skip},
+		{"no key", &E2EETestResult{NoAPIKey: true}, Skip},
+		{"interrupted", &E2EETestResult{Attempted: true, Err: errors.New("interrupted")}, Skip},
+		{"completed", &E2EETestResult{Attempted: true}, Fail},
+		{"recorded receipt cannot prove compatibility exchange", &E2EETestResult{Attempted: true, Receipt: &ACIReceiptResult{TransformationVerified: true}}, Fail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := &ReportInput{Raw: &RawAttestation{BackendFormat: FormatACI1}, E2EETest: tc.probe}
+			for _, f := range []FactorResult{evalACIReceiptVerified(in)[0], evalACITransformation(in)[0]} {
+				if f.Status != tc.want || f.Deferred {
+					t.Errorf("%s = %v deferred %v", f.Name, f.Status, f.Deferred)
+				}
+			}
+		})
+	}
+}

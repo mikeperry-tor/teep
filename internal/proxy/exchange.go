@@ -69,3 +69,12 @@ func (ms *modelStats) exchangeFailure(ctx context.Context, logger *slog.Logger, 
 func (s *Server) authorizedStats(input *authorizedRequest) *modelStats {
 	return s.stats.getModelStats(input.key.ProviderName(), input.key.Model()+"@"+input.key.Authority())
 }
+
+func (ms *modelStats) compatibilityResponse(ctx context.Context, logger *slog.Logger, report *attestation.VerificationReport) {
+	if report == nil || !report.ACICompatibility {
+		return
+	}
+	for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
+		ms.exchangeFailure(ctx, logger, report.Provider, report.Model, name, exchangeEnforced(report, name))
+	}
+}

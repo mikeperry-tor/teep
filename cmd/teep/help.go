@@ -274,7 +274,7 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorACISessionVerified,
 		Tier:    2,
 		Summary: "No attested session of the model passed the audit",
-		Description: "Phala Cloud ACI/1 specific: teep lists the attested " +
+		Description: "For Phala Cloud, teep lists the attested " +
 			"sessions behind the requested model, fetches a bounded set of " +
 			"them, and audits the evidence of each: the TDX quote and its " +
 			"TCB, MRTD and MRSEAM, the REPORTDATA binding to the session's " +
@@ -284,13 +284,13 @@ var factorRegistry = []factorInfo{
 			"the event-log replay. Each " +
 			"request pins the sessions that pass (aci_session_ids), and the " +
 			"gateway forwards it only through one of them. Fails when no " +
-			"session passes. Enforced. Not applicable for other formats.",
+			"session passes. Venice and NanoGPT allow missing sessions on ACI compatibility routes.",
 	},
 	{
 		Name:    attestation.FactorACISessionHost,
 		Tier:    2,
-		Summary: "A pinned session has the evidence of a gateway, not of the model host",
-		Description: "Phala Cloud ACI/1 specific: passes when the evidence of " +
+		Summary: "Session evidence does not establish the model host",
+		Description: "For Phala Cloud, this passes when the evidence of " +
 			"every pinned session covers the model host that serves the " +
 			"request. The evidence of a NEAR AI gateway session " +
 			"(private-ai-verifier/near-ai-gateway/v1) covers that gateway, " +
@@ -298,8 +298,7 @@ var factorRegistry = []factorInfo{
 			"covers, and has no GPU evidence. teep pins such a session only " +
 			"when the session list holds no session of a model host. Allowed to " +
 			"fail by default for Phala Cloud, so the report states the gap. " +
-			"Skipped when no session is pinned. Not applicable for other " +
-			"formats.",
+			"Skipped on Phala Cloud when no session is pinned. Venice and NanoGPT allow this failure on ACI compatibility routes.",
 	},
 	{
 		Name:    attestation.FactorACIReceiptVerified,
@@ -309,7 +308,7 @@ var factorRegistry = []factorInfo{
 			"even if the stream later fails. It checks the keyset, route, serving time, pinned session, forwarding evidence, " +
 			"response hash and reproducible request hash. A missing or invalid receipt fails this enforced check. " +
 			"Without accepted headers the check stays deferred. Replay keeps failures and defers recorded passes. " +
-			"Teep serve checks each successful response separately.",
+			"Teep serve checks each successful response separately. Venice and NanoGPT allow missing receipts on ACI compatibility routes.",
 	},
 	{
 		Name:    attestation.FactorACIRequestTransformationVerified,
@@ -317,7 +316,7 @@ var factorRegistry = []factorInfo{
 		Summary: "Cannot verify the request forwarded by the gateway",
 		Description: "For a signed ACI receipt, teep compares the final request hash with the body after removing session constraints. " +
 			"Other rewrites and unknown serialization fail this check. Phala Cloud allows this failure by default. " +
-			"The separate receipt check still requires forwarding evidence and a pinned session.",
+			"Phala Cloud still requires forwarding evidence and a pinned session. Venice and NanoGPT allow this failure on ACI compatibility routes.",
 	},
 	{
 		Name:    attestation.FactorACIX25519Derivation,

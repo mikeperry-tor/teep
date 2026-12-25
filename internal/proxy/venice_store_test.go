@@ -41,6 +41,10 @@ func veniceStoreServer(t *testing.T, origin string, format attestation.BackendFo
 	report := &attestation.VerificationReport{Provider: p.Name, Model: key.Model(), BackendFormat: format, E2EEBindingFactor: binding, Factors: []attestation.FactorResult{{Name: binding, Status: attestation.Pass}, {Name: attestation.FactorE2EEUsable, Status: attestation.Skip, Deferred: true, Enforced: enforce}}}
 	if format == attestation.FormatACI1 {
 		report.ACIKeysetNotAfter = time.Now().Add(time.Hour).Unix()
+		report.ACICompatibility = true
+		for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
+			report.Factors = append(report.Factors, attestation.FactorResult{Name: name, Status: attestation.Skip})
+		}
 	}
 	session, err := e2ee.NewVeniceSession()
 	if err != nil {
@@ -85,6 +89,16 @@ func TestVeniceStoreDispatch(t *testing.T) {
 					})
 				}
 				wg.Wait()
+				stats := s.stats.getModelStats(p.Name, first.key.Model()+"@"+first.key.Authority()).exchange.snapshot()
+				var want exchangeCounts
+				if format == attestation.FormatACI1 {
+					want.AllowedFailures = 6
+				}
+				for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
+					if stats[name] != want {
+						t.Errorf("%s = %+v, want %+v", name, stats[name], want)
+					}
+				}
 				for _, used := range u.modelKeys() {
 					if subtle.ConstantTimeCompare([]byte(used), []byte(first.signingKey)) != 1 {
 						t.Fatal("wrong model key sent")
@@ -348,6 +362,47 @@ func TestVeniceAttestationCooldown(t *testing.T) {
 					t.Errorf("requests limited=%d other=%d unexpected=%d", limited.Load(), other.Load(), unexpected.Load())
 				}
 			})
+		}
+	})
+}
+
+func TestACICompatibilityReportCache(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		var calls atomic.Int32
+		ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/chat/completions" {
+				t.Error("unexpected lookup")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+		}))
+		cp := &config.Provider{Name: "venice", BaseURL: ts.URL, APIKey: "test", E2EE: false, Routes: []config.VeniceRoute{{Model: "model", Upstream: "test/model", Format: attestation.FormatACI1, Protocol: "v1"}}}
+		s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{cp.Name: cp}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		report := &attestation.VerificationReport{Provider: cp.Name, Model: "model", BackendFormat: attestation.FormatACI1, ACICompatibility: true, ACIKeysetNotAfter: time.Now().Add(time.Hour).Unix()}
+		for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
+			report.Factors = append(report.Factors, attestation.FactorResult{Name: name, Status: attestation.Skip})
+		}
+		s.cache.Put(cp.Name, "model", report)
+		for i := range 2 {
+			code, confirmed := veniceStoreChat(t.Context(), s, false)
+			if confirmed || (i == 0 && code < 400) || (i == 1 && code != 200) || calls.Load() != int32(i+1) {
+				t.Fatalf("attempt %d status=%d calls=%d", i, code, calls.Load())
+			}
+			counts := s.stats.getModelStats(cp.Name, "model").exchange.snapshot()
+			for _, f := range report.Factors {
+				if counts[f.Name] != (exchangeCounts{AllowedFailures: int64(i)}) || f.Status != attestation.Skip {
+					t.Errorf("attempt %d: %s = %+v, status %v", i, f.Name, counts[f.Name], f.Status)
+				}
+			}
 		}
 	})
 }

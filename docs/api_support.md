@@ -130,6 +130,19 @@ does not permit teep to release a response that fails authentication.
 See [response handling](transport/README.md) and the
 [forwarded request gap](attestation_gaps/aci_gateway.md#changes-to-the-forwarded-request).
 
+### Compatibility response checks
+
+On Venice and NanoGPT ACI compatibility routes, `teep verify` reports
+[receipt and transformation failures](attestation_gaps/aci_gateway.md#compatibility-session-and-receipt-evidence)
+after a successful encrypted probe. For these two checks, replay uses
+the recorded outcome only to identify completed activity. It cannot establish a receipt pass.
+Without a completed exchange both checks stay skipped under default policy.
+
+`teep serve` sends no startup chat. After each successful relay it logs
+both failures and counts them in `exchange_checks`. The cached report
+keeps the response checks separate from per-request results. No session
+or receipt lookup occurs on these routes.
+
 ### Chat Completions Reasoning Diagnostics and Repairs
 
 For `/v1/chat/completions`, teep inspects OpenAI-compatible `messages[]` metadata for reasoning-field preservation before forwarding the request upstream. This applies across providers. The inspection is limited to structured metadata: roles, message counts, reasoning field presence, reasoning string lengths, tool-call/tool-result shape, and known chat-template control flags. Teep does not log message text, tool arguments, or reasoning text.

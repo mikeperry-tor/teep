@@ -97,7 +97,7 @@ func checkVeniceReport(model string, encrypted bool, report *attestation.Verific
 		required = append(required, "tee_quote_present", "tee_quote_structure", "tee_cert_chain", "tee_quote_signature", "tee_debug_disabled", "tee_reportdata_binding", "compose_manager_quote", "compose_manager_tcb", "compose_manager_actions")
 	case liveACI:
 		required = append(required, "gateway_nonce_match", "gateway_tee_quote_present", "gateway_tee_quote_structure", "gateway_tee_cert_chain", "gateway_tee_quote_signature", "gateway_tee_debug_disabled", "gateway_tee_reportdata_binding", "aci_key_custody")
-		for _, name := range []string{"aci_keyset_binding", "tee_quote_present", "tee_reportdata_binding"} {
+		for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding"} {
 			if f, ok := findFactor(report.Factors, name); !ok || f.Status != attestation.Fail || f.Enforced {
 				return fmt.Errorf("expected visible allowed failure for %s", name)
 			}
@@ -215,7 +215,7 @@ func TestVeniceReportExpectations(t *testing.T) {
 			pass := []string{"e2ee_usable", "nonce_match", "signing_key_present"}
 			if model == liveACI {
 				pass = append(pass, "gateway_nonce_match", "gateway_tee_quote_present", "gateway_tee_quote_structure", "gateway_tee_cert_chain", "gateway_tee_quote_signature", "gateway_tee_debug_disabled", "gateway_tee_reportdata_binding", "aci_key_custody")
-				for _, name := range []string{"aci_keyset_binding", "tee_quote_present", "tee_reportdata_binding"} {
+				for _, name := range []string{"aci_keyset_binding", "aci_session_verified", "aci_session_host_attested", "tee_quote_present", "tee_reportdata_binding"} {
 					r.Factors = append(r.Factors, attestation.FactorResult{Name: name, Status: attestation.Fail})
 				}
 			} else {

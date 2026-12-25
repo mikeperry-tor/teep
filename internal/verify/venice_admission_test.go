@@ -31,7 +31,7 @@ func TestVeniceStandaloneAdmission(t *testing.T) {
 		for _, format := range []string{"venice_dstack", "venice_aci"} {
 			modes := []string{"default", "disabled", "enforced", "blocked", "replay", "offline", "mismatch", "error", "enforced-error", "binding"}
 			if format == "venice_aci" {
-				modes = append(modes, "custody", "expired", "strict-keyset")
+				modes = append(modes, "custody", "expired", attestation.FactorACIKeysetBinding, attestation.FactorACISessionVerified, attestation.FactorACISessionHost, attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified)
 			} else {
 				modes = append(modes, "missing-key", "missing-manager")
 			}
@@ -125,10 +125,10 @@ func checkACIAdmission(t *testing.T, report *attestation.VerificationReport, mod
 		if report.Blocked() {
 			t.Error("custody must prevent sending even with an allowed failure")
 		}
-	case "strict-keyset":
+	case attestation.FactorACIKeysetBinding, attestation.FactorACISessionVerified, attestation.FactorACISessionHost, attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified:
 		blocked := report.BlockedFactors()
-		if len(blocked) != 1 || blocked[0].Name != attestation.FactorACIKeysetBinding {
-			t.Fatal("expected only the keyset binding to block the probe")
+		if len(blocked) != 1 || blocked[0].Name != mode {
+			t.Fatal("expected only the selected factor to block the probe")
 		}
 	case "expired":
 		if !report.ACIKeysetExpired(now) {
@@ -139,6 +139,17 @@ func checkACIAdmission(t *testing.T, report *attestation.VerificationReport, mod
 		t.Errorf("posts=%d want %d", posts, want)
 	}
 	checkProbeResult(t, report, mode, want)
+	for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
+		status := attestation.Skip
+		if mode == name || mode == "default" || mode == "disabled" || mode == "enforced" {
+			status = attestation.Fail
+		}
+		if !slices.ContainsFunc(report.Factors, func(f attestation.FactorResult) bool {
+			return f.Name == name && f.Status == status && f.Enforced == (mode == name)
+		}) {
+			t.Errorf("expected %s %v", name, status)
+		}
+	}
 }
 
 func checkProbeResult(t *testing.T, report *attestation.VerificationReport, mode string, want int32) {
@@ -243,8 +254,8 @@ func probePolicy(cp *config.Provider, mode, format string) *config.Config {
 	if mode == "missing-manager" {
 		cfg.AllowFail = attestation.WithAllowFail(config.MergedAllowFail("venice", attestation.FormatDstack, cfg, false), attestation.FactorComposeBinding)
 	}
-	if mode == "strict-keyset" {
-		cfg.AllowFail = slices.DeleteFunc(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), func(name string) bool { return name == attestation.FactorACIKeysetBinding })
+	if strings.HasPrefix(mode, "aci_") {
+		cfg.AllowFail = slices.DeleteFunc(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), func(name string) bool { return name == mode })
 	}
 	if mode == "custody" {
 		cfg.AllowFail = attestation.WithAllowFail(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), attestation.FactorACIKeyCustody)

@@ -124,6 +124,9 @@ For an ACI/1 response:
 - `aci_key_custody` recomputes the workload keyset digest and verifies the dstack-KMS
   custody chain to the KMS root and gateway app id that Venice and Phala
   Cloud share (`aci.GatewayPins`).
+- The [session and response checks](../../attestation_gaps/aci_gateway.md#compatibility-session-and-receipt-evidence)
+  fail under default policy. Teep reports the session failures during
+  verification and the response failures after a completed exchange.
 - `aci_backend_named` fails: the attestation binds no backend for the
   requested model.
 

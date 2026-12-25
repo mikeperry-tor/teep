@@ -33,7 +33,7 @@ func runGatewayProbe(ctx context.Context, o *Options, raw *attestation.RawAttest
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if raw.BackendFormat != attestation.FormatACI1 || raw.ACICanonicalReport {
+	if !raw.IsACICompatibility() {
 		slog.WarnContext(ctx, "ACI probe requires compatibility evidence")
 		return &attestation.E2EETestResult{Detail: "ACI probe requires compatibility evidence"}
 	}

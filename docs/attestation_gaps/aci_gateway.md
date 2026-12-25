@@ -234,6 +234,23 @@ statement by a compromised signer. The analogous [Tinfoil router risk](tinfoil_c
 also requires evidence of which helpers ran. Current Venice compatibility
 routes provide no receipt.
 
+### Compatibility session and receipt evidence
+
+On Venice and NanoGPT compatibility routes, the gateway quote cannot
+identify a verified session for this request. Teep reports failures of
+`aci_session_verified` and `aci_session_host_attested` at verification.
+A valid gateway signature or GPU report cannot identify the serving host.
+
+After a completed exchange, `aci_receipt_verified` fails because teep has
+no verified receipt for that response. Without a signed
+`request.forwarded` hash, `aci_request_transformation_verified` also
+fails. The client cannot distinguish serialization changes from added
+instructions or tool calls. Successful decryption proves neither claim.
+
+Both providers allow these four failures by default on compatibility
+routes. Requiring any one blocks dispatch because these routes have no
+verified session or receipt path. See [exchange results](../api_support.md#compatibility-response-checks).
+
 ### Relay and Compatibility-Route Gaps
 
 - **Self-asserted keyset metadata on compatibility routes:** On Venice and NanoGPT, REPORTDATA binds only the signing key and client nonce, so `not_after`, `subject`, and `tls_public_keys` are not hardware-bound. A relay (or TLS-position attacker defeating WebPKI/CT) can rewrite `not_after` and recompute the digest without detection, though the E2EE key itself stays bound by REPORTDATA and key custody. `downstream_tls_binding` is in `attestation.evidence` outside both the keyset digest and custody chain, so it is self-asserted on all compatibility routes.
@@ -334,7 +351,12 @@ because only two of three required peers responded.
 | `component_recognition`, `provider_signer_recognition`, `component_signature_recognition`, `sigstore_verification` | Teep extracted no model repositories, lacked signer policies for `grafana/alloy` and received HTTP 404 on a Sigstore lookup. The gateway compose binding alone cannot establish who published those images. |
 
 On replay with the current default policy, the December Qwen 2.5 report
-has 17 allowed failures. The response schema passes.
+has 21 allowed failures. The response schema passes.
+The [compatibility evidence gaps](#compatibility-session-and-receipt-evidence)
+account for four findings. Both `aci_session_verified` and
+`aci_session_host_attested` fail. The recorded chat completed, so
+`aci_receipt_verified` and `aci_request_transformation_verified` also
+fail. An attestation GET alone cannot establish these response outcomes.
 `build_transparency_log` fails because the signed image checks lack evidence
 for the unlisted gateway services. `aci_keyset_binding` fails because the
 compatibility quote omits the keyset digest. The gateway TCB and PCK checks pass.
@@ -371,6 +393,7 @@ revocation. Explicit offline verification skips both checks.
 | --- | --- | --- |
 | Gateway TDX & identity | The five gateway quote chain factors (`gateway_tee_quote_present`, `gateway_tee_quote_structure`, `gateway_tee_cert_chain`, `gateway_tee_quote_signature`, `gateway_tee_debug_disabled`), `gateway_compose_binding`, `gateway_event_log_integrity`, `gateway_tee_reportdata_binding`, `gateway_tee_tcb_current`, `gateway_tee_tcb_not_revoked` and `aci_key_custody` are enforced fail-closed; empty `evidence.quote` rejected at parser; missing verified gateway TDX fails `evidence_verified` (cannot be allowed). | `gateway_cpu_id_registry`, `gateway_tee_measurement` (`aci.GatewayMeasurementPolicy`), `gateway_tee_hardware_config`, `gateway_tee_boot_config` in `ACIDefaultAllowFail`; `aci.GatewayImages` image digests/provenance not enforced (`component_recognition` in `ACIDefaultAllowFail`). |
 | Nonce & keyset expiry | `nonce_match` / `gateway_nonce_match` enforced on Venice; `teep serve` sends nothing under a keyset from its `not_after` on (missing/invalid `not_after` counts as expired, and >365 days ahead fails); Phala Cloud enforces `X-ACI-Keyset-Digest` on HTTP 200. | `nonce_match` / `gateway_nonce_match` allowed on NanoGPT & Phala Cloud (no echoed nonce); `X-ACI-Keyset-Digest` unchecked on Venice & NanoGPT (`ACIKeysetDigest` empty on compatibility route). |
+| Compatibility routes | The gateway key must match the quote for encrypted traffic. | Venice and NanoGPT allow the [session, host, receipt and transformation failures](#compatibility-session-and-receipt-evidence) by default. |
 | Inference host & GPU | Phala Cloud enforces `aci_session_verified` (bounded fetch + `aci_session_ids` pinning) and `aci_receipt_verified` (`teep serve` + `teep verify`). NanoGPT enforces `nvidia_signature` and `nvidia_nonce_client_bound`. | Core host `tee_*` (11 factors), `intel_pcs_collateral`, `measured_model_weights`, `event_log_integrity`, `cpu_id_registry`, `cpu_gpu_chain`, `aci_backend_named`, `compose_binding`, `component_recognition` in `ACIDefaultAllowFail`. Venice adds `nvidia_signature` and `nvidia_nonce_client_bound` (`VeniceACIDefaultAllowFail`); Phala Cloud allows GPU factors (`PhalaCloudACIDefaultAllowFail`). The session audit does not move the host factors out of the allow-fail list: it checks other evidence with other policies (built-in measurement lists, the session nonce), and `aci_session_verified` lists those checks in its detail. |
 | E2EE & channel | `registry.New` sets `E2EEKeyBoundByACIGateway` for Venice, Phala Cloud and NanoGPT, so `Provider.GatewayBindsE2EEKey` routes E2EE auth of an ACI/1 response through `gateway_tee_reportdata_binding`. Phala Cloud enforces `tls_key_binding` (`tee.redpill.ai`) + E2EE v2.1 or v2 on eligible keysets (`aci.E2EE`, `e2ee.ACIv2Session`, refusing requests before sending when free text appears in unsupported fields such as tools, functions, prediction, or a JSON schema). Venice uses `internal/e2ee/venice.go`. | NanoGPT E2EE off by default until NanoGPT forwards E2EE v2; receipt verification pending for `teep verify --reverify`. |
 | Schema & parser | NanoGPT's `all_attestations` is accepted only with exactly one entry equal to the top-level fields (`aci.go`, `checkAllAttestations`); unknown fields reported in allowed `response_schema` (preserved inside `workload_keyset` digest); case-colliding JSON member names refused (except inside Chutes session evidence, where `e2e_pubkey` must still hash to REPORTDATA channel binding); `supported_multipart_constraint_endpoints` shape-checked (≤16 clean paths, unused). | None; parser rejects ambiguous JSON fail-closed. |

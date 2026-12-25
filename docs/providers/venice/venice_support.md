@@ -28,6 +28,27 @@ It does not specify a structured stale-key error for the v1 routes
 that teep uses. Teep does not infer key rejection from an HTTP status
 or error text.
 
+## Demonstrate the verification gaps
+
+With `VENICE_API_KEY` set and default policy, run these checks separately.
+Each can send one encrypted test chat.
+
+```sh
+teep verify --model e2ee-glm-5-3-flash venice
+teep verify --model e2ee-qwen-2-5-7b-p venice
+```
+
+GLM uses dstack. Qwen uses ACI compatibility. On Qwen, compare
+`gateway_tee_reportdata_binding` and `aci_key_custody` with the failed
+`aci_keyset_binding`. The first two checks cover the secp256k1 key used
+for v1. The quote omits the digest needed to authenticate the advertised
+X25519 key. Even when `e2ee_usable` passes, look for the four allowed
+[session and response failures](../../attestation_gaps/aci_gateway.md#compatibility-session-and-receipt-evidence).
+To observe them in the proxy, send a chat to
+`venice:e2ee-qwen-2-5-7b-p`. Check the report for the two session
+failures and the [dashboard counters](../../api_support.md#compatibility-response-checks)
+for the two response failures.
+
 ## Discovery and verification
 
 [Model discovery](../../../internal/provider/venice/models.go) lists entries
@@ -161,8 +182,8 @@ have no GPU payload. The payload check fails and the dependent checks skip.
 
 The [production client captures](../../plans/venice_2026-12-24/README.md#production-client-checks)
 include the GLM sources and Qwen GPU evidence. Both probes passed.
-Current replay reports four allowed failures for GLM and seventeen for
-Qwen, including the missing keyset binding. A successful
+Current replay reports four allowed failures for GLM and 21 for
+Qwen, including the keyset, session and response failures. A successful
 text completion does not establish tool support. In the [December chat
 checks](../../plans/venice_2026-12-24/README.md#live-chat-results), GLM
 returned no tool calls and Qwen returned HTTP 400 on all tool requests.

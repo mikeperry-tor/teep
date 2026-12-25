@@ -185,7 +185,8 @@ type VerificationReport struct {
 	// proxy passes it with a cached signing key, so an encryptor that is
 	// defined for one format refuses a key of another. Internal; excluded
 	// from report JSON.
-	BackendFormat BackendFormat `json:"-"`
+	BackendFormat    BackendFormat `json:"-"`
+	ACICompatibility bool          `json:"-"`
 
 	// ACIKeysetDigest is the workload keyset digest that the gateway quote
 	// binds, set only for the canonical ACI/1 report (Raw.ACICanonicalReport).
@@ -357,6 +358,11 @@ func (r *VerificationReport) ReportDataBindingPassed() bool {
 func (r *VerificationReport) FinalizeE2EEProbe(result *E2EETestResult) {
 	for i := range r.Factors {
 		f := &r.Factors[i]
+		if r.ACICompatibility && f.Status == Skip && (f.Name == FactorACIReceiptVerified || f.Name == FactorACIRequestTransformationVerified) {
+			next := compatibilityResponse(f.Name, result)
+			f.Status, f.Detail = next.Status, next.Detail
+			continue
+		}
 		if f.Name != FactorE2EEUsable || !f.Deferred {
 			continue
 		}
@@ -366,9 +372,8 @@ func (r *VerificationReport) FinalizeE2EEProbe(result *E2EETestResult) {
 			f.Status = Fail
 			f.Detail += " (enforced)"
 		}
-		r.recomputeCounters()
-		return
 	}
+	r.recomputeCounters()
 }
 
 // MarkE2EEUsable updates the e2ee_usable factor to Pass after a successful
@@ -775,11 +780,15 @@ var TinfoilDirectDefaultAllowFail = []string{
 	FactorComponentRecognition,
 }
 
+func compatibilityAllowFail() []string {
+	return append(slices.Clone(ACIDefaultAllowFail), FactorACIKeysetBinding, FactorACISessionVerified,
+		FactorACISessionHost, FactorACIReceiptVerified, FactorACIRequestTransformationVerified)
+}
+
 // VeniceACIDefaultAllowFail is the default allow_fail list for the ACI/1
 // models of Venice. Compatibility quotes omit the full keyset binding.
 // Some routes also omit GPU evidence.
-var VeniceACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
-	FactorACIKeysetBinding,
+var VeniceACIDefaultAllowFail = append(compatibilityAllowFail(),
 	// The November Venice sample omitted GPU evidence. The December
 	// Qwen sample included it. Check both factors when evidence is
 	// available. A passing sample does not change the fleet policy.
@@ -906,8 +915,7 @@ var PhalaCloudACIDefaultAllowFail = append(
 // nonce, so nonce_match and gateway_nonce_match fail and are allowed;
 // freshness rests on the enforced gateway_tee_reportdata_binding, and the GPU
 // evidence nonce on the enforced nvidia_nonce_client_bound.
-var NanoGPTACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
-	FactorACIKeysetBinding,
+var NanoGPTACIDefaultAllowFail = append(compatibilityAllowFail(),
 	FactorNonceMatch,
 	FactorGWNonceMatch,
 )
@@ -1465,6 +1473,7 @@ func BuildReport(in *ReportInput) *VerificationReport {
 		TLSAuthority:       tlsAuthority,
 		E2EEBindingFactor:  e2eeBindingFactor(in),
 		BackendFormat:      format,
+		ACICompatibility:   in.Raw.IsACICompatibility(),
 		ACIKeysetDigest:    aciKeysetDigest,
 		ACIV2Permitted:     in.Raw != nil && in.Raw.ACICanonicalReport && in.Raw.ACIV2Permitted,
 		ACIV21Key:          key,
@@ -2431,9 +2440,11 @@ func evalACIKeyCustody(in *ReportInput) []FactorResult {
 // that the audit made for every pinned session. The factors of the inference
 // host do not take their result from these checks: the audit uses built-in
 // measurement lists and the session nonce, not the configured allowlists and
-// the client nonce. NotApplicable for every format other than the canonical
-// ACI/1 report; enforced for it.
+// the client nonce.
 func evalACISessionVerified(in *ReportInput) []FactorResult {
+	if in.Raw.IsACICompatibility() {
+		return factor(TierBinding, FactorACISessionVerified, Fail, "no verified session for this compatibility route")
+	}
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACISessionVerified, NotApplicable,
 			"not the canonical ACI/1 report")
@@ -2459,13 +2470,15 @@ func evalACISessionVerified(in *ReportInput) []FactorResult {
 // covers the model host that serves the request. The evidence of a
 // gateway-scope session (the NEAR AI gateway) covers the gateway, which
 // forwards the request to a model host that no evidence covers, and has no
-// GPU evidence. Skip when no session is pinned: aci_session_verified
-// reports that. NotApplicable for every format other than the canonical
-// ACI/1 report. The Phala Cloud audit pins gateway-scope sessions only when
+// GPU evidence. Skip on canonical routes when no session is pinned. aci_session_verified
+// reports that. The Phala Cloud audit pins gateway-scope sessions only when
 // the session list holds no session of a model host, so its pinned set is
 // all of one scope; the count and the list of verifiers also state a mixed
 // set correctly.
 func evalACISessionHost(in *ReportInput) []FactorResult {
+	if in.Raw.IsACICompatibility() {
+		return factor(TierBinding, FactorACISessionHost, Fail, "no session evidence for the serving host")
+	}
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACISessionHost, NotApplicable,
 			"not the canonical ACI/1 report")
@@ -2501,7 +2514,29 @@ func evalACIX25519Derivation(in *ReportInput) []FactorResult {
 		"no proof that the X25519 key derives from the secret of the KMS-signed secp256k1 counterpart")
 }
 
+// IsACICompatibility identifies either reseller response format.
+func (r *RawAttestation) IsACICompatibility() bool {
+	return r != nil && r.BackendFormat == FormatACI1 && !r.ACICanonicalReport
+}
+
+// An enforced requirement must block before dispatch. A compatibility
+// exchange has no receipt path that could satisfy a deferred requirement.
+func compatibilityResponse(name string, t *E2EETestResult) FactorResult {
+	f := FactorResult{Tier: TierBinding, Name: name, Status: Skip, Detail: "compatibility route lacks signed response evidence, no completed exchange"}
+	if t != nil && t.Attempted && !t.NoAPIKey && t.Err == nil {
+		f.Status = Fail
+		f.Detail = "no verified receipt for this compatibility response"
+		if name == FactorACIRequestTransformationVerified {
+			f.Detail = "no signed request.forwarded hash for this compatibility response"
+		}
+	}
+	return f
+}
+
 func evalACITransformation(in *ReportInput) []FactorResult {
+	if in.Raw.IsACICompatibility() {
+		return []FactorResult{compatibilityResponse(FactorACIRequestTransformationVerified, in.E2EETest)}
+	}
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACIRequestTransformationVerified, NotApplicable, "not the canonical ACI/1 report")
 	}
@@ -2526,13 +2561,15 @@ func aciTransformationFactor(t *E2EETestResult, noProbe string) FactorResult {
 }
 
 // evalACIReceiptVerified states whether the receipt of the teep verify
-// probe passed the cryptographic receipt check. teep serve checks the
+// probe passed the cryptographic receipt check. On canonical routes teep serve checks the
 // receipt of every response and fails the response otherwise; its report
 // has no probe, so the factor is a deferred Skip there, as it is without an
 // API key or when the probe failed before the receipt check (e2ee_usable
-// reports that failure). NotApplicable for every format other than the
-// canonical ACI/1 report; enforced for it.
+// reports that failure).
 func evalACIReceiptVerified(in *ReportInput) []FactorResult {
+	if in.Raw.IsACICompatibility() {
+		return []FactorResult{compatibilityResponse(FactorACIReceiptVerified, in.E2EETest)}
+	}
 	if in.Raw == nil || !in.Raw.ACICanonicalReport {
 		return factor(TierBinding, FactorACIReceiptVerified, NotApplicable, "not the canonical ACI/1 report")
 	}
