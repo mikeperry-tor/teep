@@ -65,6 +65,12 @@ func providerForRoute(prov *provider.Provider, route provider.ResolvedRoute) (*p
 }
 
 func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider, route provider.ResolvedRoute, key provider.AuthorizationKey) (*authorization, *attestation.VerificationReport, error) {
+	if !prov.UsesAuthorization(prov.E2EE) {
+		return nil, nil, errors.New("provider does not support this authorization mode")
+	}
+	if !prov.UsesTLSBinding && prov.StaticRoute.Authority() != route.Authority() {
+		return nil, nil, errors.New("key-only authorization requires the configured authority")
+	}
 	derived, err := route.AuthorizationKey(prov, key.Model())
 	if err != nil || derived != key {
 		return nil, nil, errors.New("authorization route and key differ")
@@ -133,10 +139,8 @@ func (s *authorizationStore) snapshots() []*authorization {
 			delete(s.entries, key)
 			continue
 		}
-		// An authorization past its ACI/1 keyset not_after is not shown.
-		// The next acquire removes it (lookupLocked); a snapshot does not
-		// change the store.
-		if record.value.report.ACIKeysetExpired(now) {
+		// A snapshot skips expired entries. The next acquisition removes them.
+		if record.value.expired(now) {
 			continue
 		}
 		if len(record.models) != 0 {
@@ -177,7 +181,7 @@ func (s *authorizationStore) reportSnapshot(key provider.AuthorizationKey) (*att
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.entries[key.EvidenceScope()]
-	if s.closed || !ok || record.value.report.ACIKeysetExpired(s.now()) {
+	if s.closed || !ok || record.value.expired(s.now()) {
 		return nil, false
 	}
 	return authorizationForModel(record.value, key, record.models[key]).report, true

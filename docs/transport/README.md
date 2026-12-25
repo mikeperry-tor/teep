@@ -163,8 +163,16 @@ give the count of unknown members without their names. Treat local synthetic
 captures as private because replay requires the original URL and response.
 See [sensitive data](../sensitive_data.md).
 
-Venice, Chutes, and NanoGPT do not use the authorization store.
-They keep a separate report cache and signing-key cache, each with an
+The store also accepts a model-specific Venice v1 authorization without
+a TLS pin. It requires enabled encryption, the configured HTTPS authority,
+a valid uncompressed secp256k1 key and a passing REPORTDATA binding.
+The store limits reuse to one hour from publication. An earlier ACI/1
+`not_after` shortens this period. Missing or invalid ACI expiry prevents
+publication. Report snapshots omit expired entries. An in-flight request
+can finish with the authorization it acquired.
+
+Venice with encryption disabled, Chutes and NanoGPT use the report cache.
+The report cache and signing-key cache each have an
 expiration time. On a report cache miss, concurrent requests for the same
 provider and model join one verification. As in the store, the server owns
 the verification context and the 2-minute time limit, and a separate limit of
@@ -319,6 +327,11 @@ discovery or attestation and returns 404 when the authorization is absent,
 evicted, or invalidated. Each parameter accepts one value; URLs, paths, and
 credentials are invalid authority values.
 
+Venice rejects an explicit `authority` query because its TLS relay has
+no attested pin. With E2EE enabled, the report comes from the authorization
+for the configured authority and model. Explore uses that same authorization
+and reports `Pinned=false`. With E2EE disabled, Venice uses the report cache.
+
 Without `authority`, the proxy resolves the default route. Tinfoil direct
 inference can select another backend from `prompt_cache_key`; use that
 request's resolved authority to retrieve its report. The default lookup does
@@ -347,8 +360,11 @@ models on the same router authority. After the initial verification,
 successful requests do not renew its lifetime or require full attestation.
 
 Avoid full attestation when an existing authorization still covers the request.
-At capacity, the cache evicts the least recently used authorization. Cache age
-and evidence expiration do not cause eviction or background refresh.
+At capacity, the cache evicts the least recently used authorization.
+Only key-only authorizations have a one-hour age limit. Evidence expiry
+alone does not cause eviction or background refresh. Dashboard cache
+counts include retained entries until removal. Report snapshots exclude
+expired authorizations even before removal.
 Attestation or key cache eviction prevents subsequent acquisition of the
 evicted authorization; attempts that already acquired authorization may
 continue within their caller deadlines without cancelling other HTTP/2 streams.
@@ -616,15 +632,16 @@ discovery finishes; that operation must not race with capture collection.
 | NEAR cloud | Attested gateway TLS SPKI plus backend encryption key | Immutable gateway route, gateway and backend verification, atomic authorization, shared pinned HTTP transport |
 | Phala Cloud | Attested gateway TLS SPKI, ACI/1 keyset `not_after`, and E2EE v2.1 or v2 | Immutable gateway route, canonical ACI/1 verification, atomic authorization, shared pinned HTTP transport |
 | Tinfoil direct and cloud | Attested TLS SPKI and EHBP encryption key | Immutable route, atomic authorization, shared pinned HTTP transport |
-| Other providers (Venice, Chutes, NanoGPT) | Provider-specific attestation and E2EE mechanisms | Existing generic verification and cache path; does not use the atomic authorization implementation above |
+| Venice with E2EE | Attested v1 public key, no TLS pin | Atomic authorization for the model and configured authority, shared TLS client |
+| Venice without E2EE, Chutes, NanoGPT | Provider-specific attestation and E2EE mechanisms | Existing generic verification and cache path; does not use the atomic authorization implementation above |
 
 EHBP request and response handling belongs to the authorized inference path;
 the generic path rejects streaming request encryption.
 
 TLS-binding providers use the authorized inference path, which selects a pinned
-pool from the acquired authorization's transport identity. The generic send
-path serves providers without TLS binding and has no separate pin lookup or
-TLS-binding invalidation path. The handshake authenticates the SPKI; response
+pool from the acquired authorization's transport identity. Encrypted Venice requests use the same
+authorization path with the unpinned pooled TLS client. The generic
+send path has no separate pin lookup. The handshake authenticates the SPKI; response
 handling does not repeat that check after transmission.
 
 All providers must satisfy the shared requirements. For a provider migration,
@@ -665,9 +682,9 @@ logging contract in [sensitive data and loggable metadata](../sensitive_data.md)
 
 ### Shared authorization and connection diagnostics
 
-These diagnostics apply to the shared TLS-bound authorization handler
-(`UsesTLSBinding`): NEAR Direct, NEAR Cloud, Phala Cloud, Tinfoil cloud, and
-Tinfoil direct.
+These diagnostics apply to the shared authorization handler
+(`UsesAuthorization`) for NEAR Direct, NEAR Cloud, Phala Cloud, Tinfoil
+cloud, Tinfoil direct and encrypted Venice requests.
 They apply with either HTTP/2 or HTTP/1.1. Other providers keep their existing
 relay diagnostics. A provider migrated to this handler inherits the diagnostics
 without provider-specific logging code. Authorization and inference diagnostic
@@ -686,7 +703,8 @@ It does not distinguish the initiating caller from later callers or establish
 verification success. A cache hit does not emit these verification records.
 
 Fresh authorization publication emits an INFO record with provider, model,
-authority, accepted public SPKI fingerprint, publication time, and generation.
+authority, publication time and generation. Only pinned routes include the
+accepted public SPKI fingerprint.
 Inference failure warnings include the authority, generation used, and publication
 time when authorization was acquired. Caller cancellation includes these fields
 in the completion record. Successful completion also includes the authority,

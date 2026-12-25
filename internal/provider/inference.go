@@ -91,6 +91,10 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 		}
 		encrypted.ACIForwardedHash = digest
 	}
+	if !prov.UsesTLSBinding && prov.AuthorizationKey == AuthorizationKeyVenice && encrypted.Session == nil {
+		e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
+		return nil, e2ee.EncryptResult{}, errors.New("key-only inference requires an encryption session")
+	}
 	req, err := prepareInferenceRequest(ctx, prov, route, input, &encrypted)
 	if err != nil {
 		e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)

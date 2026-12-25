@@ -209,7 +209,7 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 	defer func() { result.outcome.upstreamDur = time.Since(started) }()
 	ur.Cancel = cancel
 	result.upstream = ur
-	client, err := s.pinnedClientForIdentity(input.provider.Name, value.identity)
+	client, err := s.authorizedClient(input.provider, value)
 	if err == nil {
 		ur.Resp, err = client.Do(ur.Request) //nolint:bodyclose // cleanupAuthorized closes rejected attempts; inferAuthorized owns successful responses.
 	}
@@ -315,6 +315,18 @@ func (s *Server) checkAuthorizedKeyset(ctx context.Context, input *authorizedReq
 	}
 	s.logAuthorizationRejection(ctx, input, value, "keyset_digest_changed", removed, false)
 	return errors.New("the response served another keyset digest; its receipt is signed under a keyset that teep has not verified")
+}
+
+// authorizedClient selects transport from the route policy. A missing TLS
+// identity can never switch a pinned request to the shared client.
+func (s *Server) authorizedClient(prov *provider.Provider, value *authorization) (*http.Client, error) {
+	if prov.UsesTLSBinding {
+		return s.pinnedClientForIdentity(prov.Name, value.identity)
+	}
+	if !value.keyOnly || !prov.E2EE || s.upstreamClient == nil {
+		return nil, errors.New("key-only inference requires an encrypted request and a pooled TLS client")
+	}
+	return s.upstreamClient, nil
 }
 
 func (s *Server) prepareAuthorizedRequest(ctx context.Context, input *authorizedRequest, value *authorization) (*upstreamResult, error) {
@@ -654,7 +666,7 @@ func (s *Server) logAuthorizationRejection(ctx context.Context, input *authorize
 }
 
 func authorizationIdentityDiagnostics(value *authorization) []slog.Attr {
-	return []slog.Attr{slog.String("authority", value.identity.Authority()), slog.Uint64("authorization_generation", uint64(value.generation)), slog.Time("authorization_published_at", value.publishedAt)}
+	return []slog.Attr{slog.String("authority", value.key.Authority()), slog.Uint64("authorization_generation", uint64(value.generation)), slog.Time("authorization_published_at", value.publishedAt)}
 }
 
 func (s *Server) logAuthorizedRetry(ctx context.Context, input *authorizedRequest, result *authorizedResponse, attempt int, err error) {

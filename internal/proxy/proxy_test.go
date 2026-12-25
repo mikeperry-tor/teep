@@ -2196,6 +2196,7 @@ func TestE2EERefusesPlaintextFallback(t *testing.T) {
 
 func runTestE2EERefusesPlaintextFallback(t *testing.T, authority *testtls.Authority) {
 	t.Helper()
+	var sends atomic.Int32
 	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
@@ -2207,6 +2208,7 @@ func runTestE2EERefusesPlaintextFallback(t *testing.T, authority *testtls.Author
 			return
 		}
 		if r.URL.Path == "/api/v1/chat/completions" {
+			sends.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(nonStreamResponse("should not reach here")))
 			return
@@ -2238,9 +2240,12 @@ func runTestE2EERefusesPlaintextFallback(t *testing.T, authority *testtls.Author
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusInternalServerError {
+	if sends.Load() != 0 {
+		t.Fatal("sent inference with unauthenticated key")
+	}
+	if resp.StatusCode != http.StatusBadGateway {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 500; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 502; body=%s", resp.StatusCode, body)
 	}
 }
 
@@ -2457,6 +2462,7 @@ func TestE2EEStreamingRefusesPlaintext(t *testing.T) {
 
 func runTestE2EEStreamingRefusesPlaintext(t *testing.T, authority *testtls.Authority) {
 	t.Helper()
+	var sends atomic.Int32
 	combined := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/tee/attestation") {
 			nonceHex := r.URL.Query().Get("nonce")
@@ -2468,6 +2474,7 @@ func runTestE2EEStreamingRefusesPlaintext(t *testing.T, authority *testtls.Autho
 			return
 		}
 		if r.URL.Path == "/api/v1/chat/completions" {
+			sends.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte(streamSSE("should not reach here")))
 			return
@@ -2498,9 +2505,12 @@ func runTestE2EEStreamingRefusesPlaintext(t *testing.T, authority *testtls.Autho
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusInternalServerError {
+	if sends.Load() != 0 {
+		t.Fatal("sent inference with unauthenticated key")
+	}
+	if resp.StatusCode != http.StatusBadGateway {
 		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 500; body=%s", resp.StatusCode, body)
+		t.Fatalf("status = %d, want 502; body=%s", resp.StatusCode, body)
 	}
 }
 
@@ -3830,7 +3840,7 @@ func passingReport(provName, model string) *attestation.VerificationReport { //n
 	}
 }
 
-// newNoncePoolTestServer creates a proxy server with a venice provider
+// newNoncePoolTestServer creates a proxy server with a report-cache provider
 // configured for nonce pool testing. It replaces the Encryptor and Preparer
 // with passthroughs so tests can focus on the nonce pool routing logic.
 // The returned server's upstream points at upstreamURL for chat completions.
@@ -3839,8 +3849,8 @@ func newNoncePoolTestServer(t *testing.T, upstreamURL string) (srv *proxy.Server
 	cfg := &config.Config{
 		ListenAddr: "127.0.0.1:0",
 		Providers: map[string]*config.Provider{
-			"venice": {
-				Name: "venice", Routes: syntheticVeniceRoutes(),
+			"nanogpt": {
+				Name:    "nanogpt",
 				BaseURL: upstreamURL,
 				APIKey:  "test-key",
 				E2EE:    true,
@@ -3854,8 +3864,10 @@ func newNoncePoolTestServer(t *testing.T, upstreamURL string) (srv *proxy.Server
 		t.Fatalf("proxy.New: %v", err)
 	}
 
-	prov := srv.ProviderByName("venice")
+	prov := srv.ProviderByName("nanogpt")
 	prov.Encryptor = passthroughEncryptor{}
+	prov.Preparer = noopPreparer{apiKey: "test-key"}
+	t.Cleanup(srv.Close)
 	return srv, httptest.NewServer(srv)
 }
 
@@ -3886,13 +3898,13 @@ func runTestNoncePoolAccept(t *testing.T, authority *testtls.Authority) {
 			ChuteID:    "chute-1",
 		},
 	}
-	prov := srv.ProviderByName("venice")
+	prov := srv.ProviderByName("nanogpt")
 	prov.E2EEMaterialFetcher = fetcher
 
-	srv.PutAttestationCache("venice", "test-model", passingReport("venice", "test-model"))
-	srv.PutSigningKeyCache("venice", "test-model", signingKey)
+	srv.PutAttestationCache("nanogpt", "test-model", passingReport("nanogpt", "test-model"))
+	srv.PutSigningKeyCache("nanogpt", "test-model", signingKey)
 
-	resp, err := postChat(t, proxySrv.URL, "venice:test-model", false)
+	resp, err := postChat(t, proxySrv.URL, "nanogpt:test-model", false)
 	if err != nil {
 		t.Fatalf("POST chat: %v", err)
 	}
@@ -3945,14 +3957,14 @@ func runTestNoncePoolRejectColdSigningKeyCache(t *testing.T, authority *testtls.
 		},
 	}
 	attester := &mockAttester{}
-	prov := srv.ProviderByName("venice")
+	prov := srv.ProviderByName("nanogpt")
 	prov.E2EEMaterialFetcher = fetcher
 	prov.Attester = attester
 
 	// Pre-populate attestation cache but NOT the signing key cache.
-	srv.PutAttestationCache("venice", "test-model", passingReport("venice", "test-model"))
+	srv.PutAttestationCache("nanogpt", "test-model", passingReport("nanogpt", "test-model"))
 
-	resp, err := postChat(t, proxySrv.URL, "venice:test-model", false)
+	resp, err := postChat(t, proxySrv.URL, "nanogpt:test-model", false)
 	if err != nil {
 		t.Fatalf("POST chat: %v", err)
 	}
@@ -4003,15 +4015,15 @@ func runTestNoncePoolMismatchInvalidate(t *testing.T, authority *testtls.Authori
 		},
 	}
 	attester := &mockAttester{}
-	prov := srv.ProviderByName("venice")
+	prov := srv.ProviderByName("nanogpt")
 	prov.E2EEMaterialFetcher = fetcher
 	prov.Attester = attester
 
 	// Pre-populate both caches, but with a different key than the fetcher returns.
-	srv.PutAttestationCache("venice", "test-model", passingReport("venice", "test-model"))
-	srv.PutSigningKeyCache("venice", "test-model", "old-cached-key")
+	srv.PutAttestationCache("nanogpt", "test-model", passingReport("nanogpt", "test-model"))
+	srv.PutSigningKeyCache("nanogpt", "test-model", "old-cached-key")
 
-	resp, err := postChat(t, proxySrv.URL, "venice:test-model", false)
+	resp, err := postChat(t, proxySrv.URL, "nanogpt:test-model", false)
 	if err != nil {
 		t.Fatalf("POST chat: %v", err)
 	}

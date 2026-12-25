@@ -7,15 +7,20 @@ import (
 	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
 )
 
-// The standalone diagnostic always encrypts, even when proxy E2EE is off.
-func (o *Options) pendingVeniceProbe() bool {
-	return o.prov.E2EETest == provider.E2EETestVenice && !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
+func (o *Options) usesAuthorization() bool {
+	return o.prov.UsesAuthorization(!nearTLSOnly(o))
 }
 
-func runVeniceProbe(ctx context.Context, o *Options, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
+// The standalone diagnostic always encrypts, even when proxy E2EE is off.
+func (o *Options) pendingVeniceProbe() bool {
+	return o.usesAuthorization() && !o.prov.UsesTLSBinding && !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
+}
+
+func runVeniceProbe(ctx context.Context, o *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
 	now := o.VerificationTime
 	if now.IsZero() {
 		now = time.Now()
@@ -24,7 +29,19 @@ func runVeniceProbe(ctx context.Context, o *Options, raw *attestation.RawAttesta
 		slog.WarnContext(ctx, "Venice E2EE probe refused", "reason", err)
 		return &attestation.E2EETestResult{Detail: err.Error()}
 	}
-	return evidenceE2EEOutcome(ctx, o, raw)
+	return probeVeniceKey(ctx, o, route, raw)
+}
+
+// probeVeniceKey owns one unpinned client. The shared request path records
+// the exchange when capture is enabled.
+func probeVeniceKey(ctx context.Context, o *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation) *attestation.E2EETestResult {
+	client := e2eeTestClient(ctx)
+	defer client.CloseIdleConnections()
+	probe, _, err := testStandaloneInference(ctx, o, route, raw, e2ee.NearModelKey{}, nil, client)
+	if err != nil {
+		return &attestation.E2EETestResult{Attempted: true, Err: err}
+	}
+	return probe.e2ee
 }
 
 func checkVeniceProbe(model string, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime, now time.Time) error {

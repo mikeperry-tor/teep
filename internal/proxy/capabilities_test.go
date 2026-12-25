@@ -30,7 +30,7 @@ type capabilities struct {
 // wantCapabilities is what construction sets for each provider. The
 // tinfoil_v3_direct case is unreachable while the provider is disabled.
 var wantCapabilities = map[string]capabilities{
-	"venice":           {validates: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
+	"venice":           {key: provider.AuthorizationKeyVenice, reportRoute: provider.ReportRouteStatic, validates: true, keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"nanogpt":          {keyBinding: provider.E2EEKeyBoundByACIGateway, inapplicable: attestation.DefaultInapplicableFactors()},
 	"chutes":           {inapplicable: chutesProvider.InapplicableFactors()},
 	"neardirect":       {retry: true, key: provider.AuthorizationKeyNearModel, validates: true, reportRoute: provider.ReportRouteEstablished, inapplicable: attestation.DefaultInapplicableFactors()},
@@ -47,7 +47,7 @@ func testKeyPolicy(name string) keyPolicy {
 		name = "tinfoil_v3_cloud"
 	}
 	c := wantCapabilities[name]
-	return keyPolicy{kind: c.key, routesByModelKey: c.routesByKey}
+	return keyPolicy{kind: c.key, routesByModelKey: c.routesByKey, keyOnly: c.key == provider.AuthorizationKeyVenice}
 }
 
 // testCapabilityProvider is a provider with the name and the capability

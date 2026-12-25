@@ -111,7 +111,7 @@ func (s *Server) handleExploreAttest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if prov.UsesTLSBinding {
+	if prov.UsesAuthorization(prov.E2EE) {
 		route, key, routeErr := resolveRequestRoute(ctx, prov, upstreamModel)
 		if routeErr != nil {
 			writeRouteError(w, routeErr)

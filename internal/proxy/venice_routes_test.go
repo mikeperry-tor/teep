@@ -59,6 +59,9 @@ func TestVeniceRouteRefusal(t *testing.T) {
 				if rr.Code < 400 {
 					t.Errorf("accepted response on %s", path)
 				}
+				if len(s.authorizations.snapshots()) != 0 {
+					t.Error("published authorization after route refusal")
+				}
 				if _, ok := s.cache.Get(cp.Name, id); ok {
 					t.Error("published report after route refusal")
 				}

@@ -15,7 +15,6 @@ import (
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
@@ -163,21 +162,18 @@ func TestLoopbackInfer_Success(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
 		upstream := &publicationUpstream{decrypt: true}
-		s, prov := newReportTestServer(t, &mockAttester{err: errors.New("unexpected fetch")})
-		prov.E2EE = true
-		prov.Encryptor = venice.NewE2EE()
-		key := providerModelKey{prov.Name, "model"}
-		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Evict the report during the second request, after key selection.
+		var evict func()
+		ready := make(chan struct{})
+		origin := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-ready
 			if len(upstream.modelKeys()) == 1 {
-				s.cache.Delete(key.provider, key.model)
+				evict()
 			}
 			upstream.ServeHTTP(w, r)
 		})).URL
-		raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
-		if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, bindingReport(), raw); err != nil {
-			t.Fatal(err)
-		}
+		s, _, first := veniceStoreServer(t, origin, attestation.FormatDstack, true)
+		evict = func() { s.authorizations.invalidate(first.key) }
+		close(ready)
 
 		body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"hi"}]}`)
 		for attempt := 1; attempt <= 2; attempt++ {
@@ -192,7 +188,7 @@ func TestLoopbackInfer_Success(t *testing.T) {
 		if s.stats.cacheHits.Load() != 2 || len(upstream.modelKeys()) != 2 {
 			t.Fatal("expected two cache hits and two upstream requests")
 		}
-		if _, ok := s.cache.Get(key.provider, key.model); ok {
+		if s.authorizations.has(first.key) {
 			t.Fatal("expected the report to remain evicted")
 		}
 	})

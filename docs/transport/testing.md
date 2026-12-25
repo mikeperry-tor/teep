@@ -47,6 +47,7 @@ the production encryption and decryption paths.
 | Proxy and standalone request preparation and error authentication agree | [Preparation tests](../../internal/provider/inference_test.go), [standalone tests](../../internal/verify/e2ee_test.go) |
 | Redirect targets receive zero requests; proxy omits `Location` | [Client redirect tests](../../internal/tlsct/redirect_test.go), [proxy redirect tests](../../internal/proxy/redirect_internal_test.go) |
 | Environment proxy selection and connection setup budgets remain effective | [Common transport tests](../../internal/tlsct/pooled_test.go) |
+| A pooled key-only request retains the generation on outer proxy TLS failure and removes it on origin trust failure. Neither sends HTTP bytes or retries. | [TestKeyOnlyHandshakeFailure](../../internal/proxy/authorized_proxy_failure_test.go) and [trust classifications](../../internal/tlsct/inference_retry_test.go) |
 | HTTPS proxies authenticate before CONNECT; origin pins reject before request transmission; HTTP/2 multiplexing and handshake budgets remain effective | [HTTPS proxy tests](../../internal/tlsct/pinned_proxy_test.go) |
 | Explore uses common endpoint guards and accounting, isolates reports across concurrent providers and models, and does not claim E2EE when request encryption is disabled | [Explore authorization test](../../internal/proxy/explore_authorization_test.go) |
 | The generic inference path rejects EHBP | [Generic encryption test](../../internal/proxy/generic_encryption_test.go) |
@@ -56,8 +57,12 @@ the production encryption and decryption paths.
 | SSE trailing-line limits account for CRLF, with conservative bounds for LF, CR, and unterminated lines | `TestFinishSSETrailingByteLimit` in [SSE completion tests](../../internal/e2ee/sse_completion_test.go) |
 | Standalone capture retains discovery and final attempt evidence; successful and failed inference outcomes replay with signed Tinfoil evidence | `TestVerificationCaptureKeepsFinalEvidence`, `TestVerificationCaptureFinalOutcomeReplay` in [capture tests](../../internal/verify/capture_attempt_test.go) |
 | A transport failure is recorded and replays as the same error text; a capture with a failed trust server request passes its self-check | `TestRecordingTransport_FailedExchangeReplays` in [capture tests](../../internal/capture/capture_test.go), `TestVerifyRun_VeniceACI_CaptureRecordsTransportFailure` in [Venice ACI/1 replay tests](../../internal/integration/venice_aci_test.go) |
+| Encrypted Venice chat and Explore use one generation per model. Dial errors, redirects and stale-key messages do not trigger replay. Late failures cannot remove replacements. | [Venice dispatch tests](../../internal/proxy/venice_store_test.go) |
+| Key-only admission requires encryption, the configured authority, a valid Venice key and a passing binding. Concurrent requests refresh once at the earlier of one hour and ACI expiry. | [Venice authorization tests](../../internal/proxy/authorization_venice_test.go) |
 | With retry disabled, a failed dial retains authorization and an encrypted key rejection removes the used generation. Neither schedules another attempt. | [TestAuthorizedSingleAttempt](../../internal/proxy/authorized_retry_policy_test.go) and [TestStandaloneTLSOnlyConnectionRetry](../../internal/verify/tls_probe_retry_test.go) |
 | Successful gateway publication checks use two TLS comparisons per new scope. A refusal on the first comparison uses one. Cancellation of a waiter leaves shared work running. Owner shutdown ends pending comparisons. Confirmation, refusal and rate limits expire independently. A blocked report cannot authorize traffic. | [Gateway publication tests](../../internal/integration/gateway_publication_test.go) and [TestAuthorizationBlockedReportNotCached](../../internal/proxy/authorization_internal_test.go) |
+| A restart with a changed route mapping requires independent verification even if the first server has a warm cache or verification in progress. | [TestVeniceStoreRestart](../../internal/proxy/venice_store_test.go) |
+| Standalone attestation and the encrypted probe reject a different authority before sending. | [TestVeniceProbeAuthority](../../internal/verify/venice_transport_test.go) |
 | Standalone verification sends one encrypted chat for eligible Venice evidence and none for a blocked report, invalid binding, invalid custody, expired keys, offline verification or replay. | [TestVeniceStandaloneAdmission](../../internal/verify/venice_admission_test.go) |
 | HTTP/2 stream refusal after body consumption permits no second Venice POST. An unrelated relay stream completes. The probe closes its client on success, error and cancellation with and without capture. | [TestVeniceRelayStreamRefusal](../../internal/proxy/http2_protocol_test.go) and [TestVeniceProbeTransport](../../internal/verify/venice_transport_test.go) |
 | Server cleanup closes provider clients; retry and capture wrappers forward cleanup | `TestServerCloseProviderConnections` and `TestAttestationClientCloseIdleConnections` |
@@ -176,7 +181,8 @@ invalidation, or E2EE promotion, and rejects nonce-free 2xx responses.
 check that an E2EE response with HTTP 201, 203 or 206 and a plaintext body is
 refused before any byte reaches the client, ends the authorization or the
 publication, and is not sent again, for Tinfoil cloud, NEAR Cloud, NEAR Direct
-and Venice, streaming and not. `TestAuthorizedUncheckedSuccessWithoutE2EE`
+and the report-cache relay, streaming and buffered. `TestVeniceStoreFailure`
+checks HTTP 201 on the Venice authorization path. `TestAuthorizedUncheckedSuccessWithoutE2EE`
 checks that without E2EE such a response is relayed as an upstream failure.
 `TestResponseFailureCooldownGeneration` checks that concurrent and late response
 failures cannot extend a cooldown or remove replacement authorization.

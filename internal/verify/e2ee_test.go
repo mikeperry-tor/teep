@@ -668,6 +668,14 @@ func TestDoE2EEChutesStreamTest_HTTPError(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
+// doE2EEStreamTest sends an E2EE chat completions request and validates
+// that the SSE response contains properly encrypted content fields.
+func doE2EEStreamTest(req *http.Request, session e2ee.Decryptor, version string) *attestation.E2EETestResult {
+	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
+		return verifyE2EEStreamResponse(resp, session, version, slog.Default())
+	})
+}
+
 // doE2EEStreamTest
 // --------------------------------------------------------------------------
 
@@ -858,7 +866,7 @@ func TestDoE2EEStreamTest_NestedOptionalFieldPlaintextAllowed(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// testE2EEVenice / testE2EENearCloud — error path (invalid signing key)
+// Standalone probes with invalid signing keys
 // --------------------------------------------------------------------------
 
 // TestDoE2EEStreamTest_RequiredPathArrivesAsArray verifies that
@@ -1000,8 +1008,8 @@ func TestDoE2EEStreamTest_ContentPartsArrayTextNotEncrypted(t *testing.T) {
 
 func TestTestE2EEVenice_InvalidSigningKey(t *testing.T) {
 	raw := &attestation.RawAttestation{SigningKey: "not-a-valid-secp256k1-key"}
-	cp := &config.Provider{APIKey: "key", BaseURL: "http://localhost"}
-	got := testE2EE(context.Background(), raw, testProvider(t, "venice", "https://127.0.0.1:1"), cp, "test-model", false)
+	opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "key"}, ModelName: admissionRoutes()[0].Model})
+	got := probeVeniceKey(t.Context(), opts, opts.prov.StaticRoute, raw)
 	if got == nil {
 		t.Fatal("expected non-nil result")
 	}
@@ -1038,7 +1046,7 @@ func TestStandaloneNearInvalidSigningKey(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// testE2EEVenice — HTTP error path with valid key
+// Venice HTTP error with a valid key
 // --------------------------------------------------------------------------
 
 func TestTestE2EEVenice_HTTPError(t *testing.T) {
@@ -1050,24 +1058,16 @@ func TestTestE2EEVenice_HTTPError(t *testing.T) {
 	}
 	defer session.Zero()
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-	}))
-	defer ts.Close()
-
-	raw := &attestation.RawAttestation{SigningKey: session.ClientPubKeyHex()}
-	cp := &config.Provider{APIKey: "key", BaseURL: ts.URL}
-	got := testE2EEVenice(context.Background(), raw, cp, "/api/v1/chat/completions", "test-model")
-	if got == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if !got.Attempted {
-		t.Error("Attempted should be true")
-	}
-	if got.Err == nil {
-		t.Error("expected error from HTTP 401")
-	}
-	t.Logf("testE2EEVenice HTTP error: %v", got.Err)
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unauthorized", http.StatusUnauthorized) }))
+		raw := &attestation.RawAttestation{SigningKey: session.ClientPubKeyHex()}
+		opts := withProvider(t, &Options{ProviderName: "venice", Provider: &config.Provider{APIKey: "key", BaseURL: ts.URL}, ModelName: admissionRoutes()[0].Model})
+		got := probeVeniceKey(t.Context(), opts, opts.prov.StaticRoute, raw)
+		if got == nil || !got.Attempted || got.Err == nil || got.Err.Error() != "HTTP 401" {
+			t.Fatal("expected sanitized HTTP 401")
+		}
+	})
 }
 
 // --------------------------------------------------------------------------

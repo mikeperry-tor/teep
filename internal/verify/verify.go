@@ -85,11 +85,10 @@ type CfgLoader func(providerName string) (*config.Config, *config.Provider, erro
 // Run loads the attester, fetches attestation, verifies TDX/NVIDIA/PoC,
 // runs E2EE test, builds and returns the report.
 //
-// When opts.CaptureDir is non-empty, route discovery and the final attestation
-// attempt are recorded and saved there. The E2EE self-test uses its own
-// transport and is not captured. When opts.Client is non-nil, it replaces the default attestation
-// client (used for replay). When opts.Nonce is non-zero, it replaces the
-// generated nonce.
+// When opts.CaptureDir is non-empty, Run saves route discovery and the
+// final attestation attempt, including the recorded E2EE probe if present.
+// A non-nil opts.Client replaces the default attestation client for replay.
+// A non-zero opts.Nonce replaces the generated nonce.
 func Run(ctx context.Context, opts *Options) (report *attestation.VerificationReport, retErr error) {
 	local := *opts
 	if opts.Provider != nil {
@@ -145,6 +144,8 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 		}()
 	}
 	route := local.replayRoute
+	// Only pinned routes need the TLS probe loop. Key-only admission runs
+	// after runEvidence merges all replicas, without another attempt.
 	if local.prov.UsesTLSBinding {
 		result, retErr = runTLSVerification(ctx, &local, &route)
 	} else {
@@ -197,7 +198,7 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 		setter.SetMetadataClient(opts.MetadataClient)
 	}
 
-	if opts.prov.UsesTLSBinding {
+	if opts.usesAuthorization() {
 		attester, err = standaloneAttesterForRoute(ctx, opts, attester, route)
 		if err != nil {
 			return verificationOutcome{}, err
@@ -235,11 +236,11 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	}
 
 	if opts.pendingVeniceProbe() {
-		e2eeResult = runVeniceProbe(ctx, opts, raw, report, admission)
+		e2eeResult = runVeniceProbe(ctx, opts, *route, raw, report, admission)
 		e2eeResult.KeyType = raw.E2EEKeyType()
 		report.FinalizeE2EEProbe(e2eeResult)
 	}
-	if opts.prov.UsesTLSBinding && !report.Blocked() {
+	if opts.usesAuthorization() && !report.Blocked() && !opts.pendingVeniceProbe() {
 		admissionNow := opts.VerificationTime
 		if admissionNow.IsZero() {
 			admissionNow = time.Now()
@@ -385,7 +386,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         (prov.UsesTLSBinding && ev.opts.deferEncryptionCheck()) || ev.opts.pendingVeniceProbe(),
+		E2EEConfigured:         ev.opts.usesAuthorization() && ev.opts.deferEncryptionCheck(),
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
@@ -829,6 +830,8 @@ func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.Ra
 		}
 		return opts.CapturedE2EE
 	}
+	// Pinned probes restore their own deferred results. A missing key-only
+	// probe must remain unverified.
 	if opts.replay && !opts.prov.UsesTLSBinding {
 		// A capture without a signing key has no probe result to restore.
 		if raw.SigningKey == "" {
@@ -836,7 +839,7 @@ func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.Ra
 		}
 		return &attestation.E2EETestResult{Detail: "replay has no recorded E2EE probe"}
 	}
-	if !nearTLSOnly(opts) && (!opts.prov.UsesTLSBinding || opts.Offline || opts.Provider.APIKey == "") {
+	if !nearTLSOnly(opts) && (!opts.usesAuthorization() || opts.Offline || opts.Provider.APIKey == "") {
 		if opts.capture != nil {
 			ctx = withE2EERecorder(ctx, opts.capture.recordE2EE)
 		}

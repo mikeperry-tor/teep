@@ -131,6 +131,8 @@ const (
 	AuthorizationKeyEHBP
 	// AuthorizationKeyACIv2 is a secp256k1 key of E2EE v2.
 	AuthorizationKeyACIv2
+	// AuthorizationKeyVenice is an uncompressed secp256k1 key for Venice v1.
+	AuthorizationKeyVenice
 )
 
 // E2EETestKind selects the encrypted request that teep verify sends to test
@@ -139,10 +141,8 @@ type E2EETestKind int
 
 const (
 	// E2EETestNone sends no E2EE test request from the evidence path. The
-	// TLS-binding providers test E2EE with their inference request.
+	// shared authorization path tests E2EE with its inference request.
 	E2EETestNone E2EETestKind = iota
-	// E2EETestVenice sends a Venice E2EE request.
-	E2EETestVenice
 	// E2EETestChutes sends a Chutes E2EE request.
 	E2EETestChutes
 	// E2EETestACIv2 sends an E2EE v2 request to the ACI/1 gateway key.
@@ -233,15 +233,15 @@ type Provider struct {
 	// May be nil if the provider does not support attestation.
 	Attester Attester
 
-	// StaticRoute is the validated origin for a static TLS-binding provider.
+	// StaticRoute is the validated origin for a static provider.
 	StaticRoute ResolvedRoute
 
 	// ReportRoute selects the route of a report request that names no
 	// authority. The zero value resolves the route as a request does.
 	ReportRoute ReportRouteKind
 
-	// AuthorizationKey is the kind of E2EE key that an authorization of a
-	// TLS-binding provider checks. The zero value accepts no key.
+	// AuthorizationKey is the kind of E2EE key that an authorization checks.
+	// The zero value accepts no key.
 	AuthorizationKey AuthorizationKeyKind
 
 	// AllowAuthorizedRetry permits one retry in the shared inference loop
@@ -350,4 +350,11 @@ func (p *Provider) GatewayBindsE2EEKey(format attestation.BackendFormat) bool {
 	default:
 		return false
 	}
+}
+
+// UsesAuthorization selects the shared store for proxy requests and the
+// corresponding admission checks for standalone probes. A probe can encrypt
+// even when the operator has disabled proxy encryption.
+func (p *Provider) UsesAuthorization(encrypted bool) bool {
+	return p.UsesTLSBinding || (encrypted && p.AuthorizationKey == AuthorizationKeyVenice)
 }

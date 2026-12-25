@@ -1,16 +1,12 @@
 package proxy
 
 import (
-	"bytes"
-	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
-	"github.com/13rac1/teep/internal/provider/venice"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
 
@@ -40,27 +36,17 @@ func TestExchangeDashboardConcurrent(t *testing.T) {
 func TestExchangeExploreFailureAfterSuccess(t *testing.T) {
 	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
 		t.Helper()
-		s, prov := newReportTestServer(t, &mockAttester{err: errors.New("unexpected fetch")})
-		var logs bytes.Buffer
-		s.logger = slog.New(slog.NewTextHandler(&logs, nil))
-		prov.E2EE = true
-		prov.Encryptor = venice.NewE2EE()
 		good, bad := &publicationUpstream{decrypt: true}, &publicationUpstream{}
-		prov.BaseURL = authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := authority.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(good.modelKeys()) == 0 {
 				good.ServeHTTP(w, r)
 				return
 			}
 			bad.ServeHTTP(w, r)
 		})).URL
-		key := providerModelKey{prov.Name, "model"}
-		report := bindingReport()
+		s, _, first := veniceStoreServer(t, origin, attestation.FormatDstack, false)
+		logs := captureAuthorizationDiagnostics(t, s.authorizations)
 		const factor = attestation.FactorE2EEUsable
-		report.Factors = append(report.Factors, attestation.FactorResult{Name: factor, Status: attestation.Skip, Deferred: true})
-		raw := &attestation.RawAttestation{SigningKey: newVeniceSigningKey(t)}
-		if _, err := s.publishReport(t.Context(), prov, key.model, key, s.reportEpoch(key), attestation.AdmissionTime{}, report, raw); err != nil {
-			t.Fatal(err)
-		}
 		body := []byte(`{"model":"venice:model","messages":[{"role":"user","content":"private-marker"}]}`)
 		if resp := s.loopbackInfer(t.Context(), "venice:model", body); !resp.E2EE || resp.Response != "hello" {
 			t.Fatal("first reply did not confirm encryption")
@@ -68,10 +54,10 @@ func TestExchangeExploreFailureAfterSuccess(t *testing.T) {
 		if resp := s.loopbackInfer(t.Context(), "venice:model", body); resp.Error == "" || resp.Response != "" {
 			t.Fatal("plaintext reply was not refused")
 		}
-		if _, ok := s.cache.Get(key.provider, key.model); ok || len(good.modelKeys()) != 1 || len(bad.modelKeys()) != 1 {
+		if s.authorizations.has(first.key) || len(good.modelKeys()) != 1 || len(bad.modelKeys()) != 1 {
 			t.Fatal("expected eviction after two requests")
 		}
-		if got := s.buildDashboardData().Models["venice/model"].ExchangeChecks[factor]; got != (exchangeCounts{Passed: 1, AllowedFailures: 1}) {
+		if got := s.buildDashboardData().Models["venice/model@"+first.key.Authority()].ExchangeChecks[factor]; got != (exchangeCounts{Passed: 1, AllowedFailures: 1}) {
 			t.Errorf("checks after eviction = %+v", got)
 		}
 		if !strings.Contains(logs.String(), "factor=e2ee_usable enforced=false") || strings.Contains(logs.String(), "private-marker") {

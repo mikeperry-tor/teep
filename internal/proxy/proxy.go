@@ -1732,7 +1732,7 @@ func (s *Server) handleEndpoint(ep *endpointConfig) http.HandlerFunc {
 // Validate the original encrypted chat request before model rewriting
 // can collapse duplicate members or replace invalid Unicode.
 func (ep *endpointConfig) normalizeModel(prov *provider.Provider, contentType string, body []byte, model string) ([]byte, error) {
-	if prov.E2EE && ep.endpointType == e2ee.EndpointChat && (prov.AuthorizationKey == provider.AuthorizationKeyNearModel || prov.E2EETest == provider.E2EETestVenice) {
+	if prov.E2EE && ep.endpointType == e2ee.EndpointChat && (prov.AuthorizationKey == provider.AuthorizationKeyNearModel || prov.AuthorizationKey == provider.AuthorizationKeyVenice) {
 		if err := e2ee.CheckSingleChatRequest(body); err != nil {
 			return nil, newRequestNormalizationError(err)
 		}
@@ -1866,7 +1866,8 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		s.stats.lastRequestAt.Store(requestStart.UnixNano())
 		var route provider.ResolvedRoute
 		var key provider.AuthorizationKey
-		if prov.UsesTLSBinding {
+		useAuthorization := prov.UsesAuthorization(prov.E2EE)
+		if useAuthorization {
 			var routeErr error
 			route, key, routeErr = resolveRequestRoute(ctx, prov, upstreamModel)
 			if routeErr != nil {
@@ -1896,7 +1897,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 			defer s.stats.activeNonStream.Add(-1)
 		}
 
-		if prov.UsesTLSBinding {
+		if useAuthorization {
 			contentType := ep.contentType
 			if contentType == "" {
 				contentType = r.Header.Get("Content-Type")
@@ -3384,7 +3385,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 
 	var report *attestation.VerificationReport
 	var ok bool
-	if prov := s.providers[provName]; prov != nil && prov.UsesTLSBinding {
+	if prov := s.providers[provName]; prov != nil && prov.UsesAuthorization(prov.E2EE) {
 		var key provider.AuthorizationKey
 		switch {
 		case selected.Authority() != "":

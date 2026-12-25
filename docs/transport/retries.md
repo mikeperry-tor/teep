@@ -10,7 +10,10 @@ Teep runs inference through two proxy paths with different retry behavior:
   rejected attempt before starting the next one. Connection-establishment
   retries apply to TLS-only probes as well as encrypted requests and reuse the
   current evidence; key-rejection replay remains restricted to E2EE attempts.
-- **Report-cache providers** (`chutes`, `venice`, `nanogpt`) use the proxy relay
+- **Venice with E2EE** uses the shared authorization loop with one attempt.
+  A connection failure cannot trigger replay. There is no v1 rejection
+  envelope that authorizes key recovery.
+- **Report-cache providers** (`chutes`, `venice` without E2EE, `nanogpt`) use the proxy relay
   loop (`relayWithRetry` and `doUpstreamRoundtrip`). Only Chutes with E2EE
   enabled retries in that loop; Venice, NanoGPT, and Chutes without E2EE make a
   single attempt and do not retry inference.
@@ -33,7 +36,7 @@ An HTTP error alone does not prove that the provider did not process inference.
 | `phalacloud` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 412 `session_not_accepted`; TLS-only removes generation without replay) | Post-response receipt `GET` polls on HTTP 404 (not an inference replay) | Same shared loop (at most 1) |
 | `chutes` (E2EE) | Report-cache relay loop | Covered by inner roundtrip loop | None (no `KeyRejection` envelope) | Inner roundtrip: up to 3 attempts on transport errors, nil response, retryable body-build errors, or HTTP 500/502/503/504; outer relay: up to 3 attempts before headers on roundtrip error, missing E2EE session, or `e2ee.ErrDecryptionFailed` | Single probe (no retry) |
 | `chutes` (no E2EE) | Report-cache relay loop | None | None | None | Single probe (no retry) |
-| `venice` | Report-cache relay loop | None | None | None | Single probe (no retry) |
+| `venice` | Shared authorization with E2EE, report cache without E2EE | None | None | None | Single encrypted probe with shared request preparation (no retry) |
 | `nanogpt` | Report-cache relay loop | None | None | None | Single probe (no retry) |
 
 ## Retry and invalidation decisions
@@ -60,7 +63,7 @@ authorization fails before teep sends another inference request.
 | Exact NearCloud chat 421 stale-key rejection, TLS-only attempt | No | Conditionally remove the generation used; the next request acquires authorization |
 | Chutes E2EE inner roundtrip: transport error (other than `context.Canceled` or `tlsct.ErrConnectionCapacity`), retryable E2EE body-build error, nil response, or HTTP 500, 502, 503, or 504 | Up to 3 attempts (`chutesMaxAttempts = 3`) per outer relay attempt | For post-selection failures, lower the failed `instance_id`'s preference in the Chutes nonce pool (`MarkFailed`; retryable body-build errors retry without `MarkFailed`, because a body-build error returns no instance even when one was already taken from the pool) and take the next available instance from the pool (which may be the same instance if it is the only one with nonces) |
 | Chutes E2EE outer relay (before response headers are sent): any `doUpstreamRoundtrip` error (other than `tlsct.ErrConnectionCapacity`, including build errors, redirects, and exhausted transport errors), missing E2EE session, or `e2ee.ErrDecryptionFailed` | Up to 3 outer attempts (`chutesMaxAttempts = 3`) while no headers have been sent (a 2xx status other than 200 is refused on the attempt that receives it, with no further retry) | On `e2ee.ErrDecryptionFailed`, call `MarkFailed` on `instance_id` and retry with another instance from the pool; only when `e2ee.ErrDecryptionFailed` exhausts outer attempts or occurs after headers — or when `refuseUncheckedRelaySuccess` refuses a 2xx status other than 200 — invalidate the chute's nonce pool (`Invalidate`) and delete the cached report and signing key for the used publication |
-| Report-cache providers (`venice`, `nanogpt`, `chutes` without E2EE): transport error, HTTP error, or response decryption failure | No | On E2EE decryption failure or unchecked 2xx status (`!= 200`), delete the cached report and signing key for the used publication; `venice` and `nanogpt` also mark the provider and model in `e2eeFailed` until re-attestation |
+| Report-cache requests (`venice` without E2EE, `nanogpt`, `chutes` without E2EE): transport error, HTTP error, or response decryption failure | No | On E2EE decryption failure or unchecked 2xx status (`!= 200`), delete the cached report and signing key for the used publication; `nanogpt` also marks the provider and model in `e2eeFailed` until re-attestation |
 | Origin TLS WebPKI, CT, or SPKI authentication failure, including a receipt GET | No | Conditionally remove the generation used |
 | HTTPS forward-proxy handshake failure | No | Retain origin authorization, including replacement generations |
 | Response authentication, decryption, or encryption-policy failure | No | Conditionally remove the generation used and record a negative-cache cooldown |
@@ -123,9 +126,14 @@ atomically with generation removal. Concurrent failures of that generation do
 not extend the cooldown, and late failures cannot affect a replacement. After
 the cooldown, acquisition requires full verification. A zero negative-cache TTL
 disables this throttle. Exact pre-inference key rejection retains its immediate
-recovery contract. TLS-binding providers expose these failures through request
+recovery contract. Providers on the shared authorization path expose these failures through request
 errors and the negative cache, rather than the legacy sticky `e2ee_failures`
 panel.
+
+A CT failure belongs to the peer whose handshake required the check.
+If the origin CT check cannot fetch the log list through a proxy, the
+origin authorization ends. If the proxy handshake fails its own CT
+check, the origin authorization remains valid.
 
 An HTTPS forward proxy and the origin have separate TLS identities. Failure
 of the outer proxy handshake blocks the request before CONNECT or origin TLS.
@@ -207,14 +215,14 @@ With E2EE, teep decrypts and authenticates a response body only for HTTP 200,
 and a client takes any 2xx status for success. So for every E2EE provider, a
 2xx response other than 200 is refused before anything is relayed: the request
 fails, the event is logged with the reason `unexpected_success_status`, and
-the request is not sent again. For a TLS-binding provider the authorization
+the request is not sent again. On the shared authorization path the authorization
 generation ends and a failure cooldown is recorded, as for a response that
 fails authentication; for a report-cache provider the publication ends as for
 a decryption failure. Without E2EE no response body is decrypted, and such a response is relayed as
 an upstream failure, except for Phala Cloud, which refuses any 2xx status other
 than 200 with or without E2EE (`refusesUncheckedSuccess`).
 
-Unknown provider names return an error from rejection parsing. Provider-wide
+Unsupported key kinds return an error from rejection parsing. Provider-wide
 TLS/E2EE flags do not establish an endpoint-specific rejection contract.
 
 Each candidate rejection requires exactly one `Content-Type` header.
@@ -293,7 +301,7 @@ See the [NEAR routing contract](../providers/near/near_attestation.md#neardirect
 
 ## Report-cache providers (Chutes, Venice, NanoGPT)
 
-Providers without TLS-SPKI binding (`chutes`, `venice`, `nanogpt`) run inference
+Chutes, Venice without E2EE and NanoGPT run inference
 through `relayWithRetry` and `doUpstreamRoundtrip` rather than the shared
 authorized-inference loop or `KeyRejection` envelope parser.
 
@@ -349,12 +357,12 @@ probe without retry.
 
 ### Venice and NanoGPT
 
-Venice and NanoGPT run `relayWithRetry` with `maxRelayAttempts = 1` and
+Venice without E2EE and NanoGPT run `relayWithRetry` with `maxRelayAttempts = 1` and
 `doUpstreamRoundtrip` with `maxAttempts = 1`. Neither retries inference on
 transport errors, HTTP errors, key rejections, or decryption failures, and
 standalone `teep verify` sends a single probe without retry.
 
-When an E2EE response fails decryption (`e2ee.ErrDecryptionFailed`) or returns a
+When a NanoGPT E2EE response fails decryption (`e2ee.ErrDecryptionFailed`) or returns a
 2xx status other than 200, `handleE2EEDecryptionFailure` deletes the cached
 report and signing key for the used publication and sets `e2eeFailed` for that
 provider and model so subsequent requests require fresh attestation.

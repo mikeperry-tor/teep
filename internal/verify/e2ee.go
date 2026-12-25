@@ -67,8 +67,6 @@ func testE2EE(ctx context.Context, raw *attestation.RawAttestation, prov *provid
 	}
 
 	switch prov.E2EETest {
-	case provider.E2EETestVenice:
-		return testE2EEVenice(ctx, raw, cp, prov.ChatPath, model)
 	case provider.E2EETestChutes:
 		return testE2EEChutes(ctx, raw, cp, prov.ChatPath, model)
 	case provider.E2EETestACIv2:
@@ -213,49 +211,6 @@ func readACIv2Stream(resp *http.Response, session *e2ee.ACIv2Session) *attestati
 	}
 }
 
-// testE2EEVenice tests Venice E2EE (secp256k1 ECDH + AES-256-GCM).
-func testE2EEVenice(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, chatPath, model string) *attestation.E2EETestResult {
-	session, err := e2ee.NewVeniceSession()
-	if err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("create session: %w", err)}
-	}
-	defer session.Zero()
-
-	if err := session.SetModelKey(raw.SigningKey); err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("set model key: %w", err)}
-	}
-
-	ct, err := e2ee.EncryptVenice([]byte("Say hello"), session.ModelPubKey())
-	if err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("encrypt: %w", err)}
-	}
-
-	body, err := json.Marshal(map[string]any{
-		"model":    model,
-		"messages": []map[string]string{{"role": "user", "content": ct}},
-		"stream":   true,
-	})
-	if err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("marshal body: %w", err)}
-	}
-
-	chatURL := cp.BaseURL + chatPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL, bytes.NewReader(body))
-	if err != nil {
-		return &attestation.E2EETestResult{Attempted: true, Err: fmt.Errorf("build request: %w", err)}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Venice-Tee-Client-Pub-Key", session.ClientPubKeyHex())
-	req.Header.Set("X-Venice-Tee-Model-Pub-Key", raw.SigningKey)
-	req.Header.Set("X-Venice-Tee-Signing-Algo", "ecdsa")
-	req.Header.Set("Authorization", "Bearer "+cp.APIKey)
-	tlsct.SetUserAgent(req)
-
-	return doE2EEStreamTest(req, session, "venice")
-}
-
-// testE2EENearCloud tests NearCloud E2EE (Ed25519/XChaCha20-Poly1305) via
-// direct HTTPS request with E2EE headers.
 // testE2EEChutes tests Chutes E2EE (ML-KEM-768 + ChaCha20-Poly1305) via
 // direct HTTPS request to the /e2e/invoke endpoint.
 func testE2EEChutes(ctx context.Context, raw *attestation.RawAttestation, cp *config.Provider, chatPath, model string) *attestation.E2EETestResult {
@@ -469,14 +424,6 @@ func formatExtraHeaderNames(names []string, omitted int) string {
 	default:
 		return fmt.Sprintf("; %d omitted non-standard response header names", omitted)
 	}
-}
-
-// doE2EEStreamTest sends an E2EE chat completions request and validates
-// that the SSE response contains properly encrypted content fields.
-func doE2EEStreamTest(req *http.Request, session e2ee.Decryptor, version string) *attestation.E2EETestResult {
-	return sendE2EEProbe(req, func(resp *http.Response) *attestation.E2EETestResult {
-		return verifyE2EEStreamResponse(resp, session, version, slog.Default())
-	})
 }
 
 // sendE2EEProbe owns the client for one encrypted POST. Close the response

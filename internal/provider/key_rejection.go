@@ -22,6 +22,10 @@ func KeyRejection(resp *http.Response, prov *Provider, path string) (bool, error
 	if prov.ACISessions {
 		return sessionRejection(resp)
 	}
+	if prov.AuthorizationKey == AuthorizationKeyVenice {
+		// Venice v1 has no documented pre-inference rejection envelope.
+		return false, nil
+	}
 	if prov.AuthorizationKey != AuthorizationKeyNearModel && prov.AuthorizationKey != AuthorizationKeyEHBP {
 		return false, errors.New("unsupported key rejection provider")
 	}

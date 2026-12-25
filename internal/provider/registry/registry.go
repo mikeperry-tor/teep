@@ -61,12 +61,17 @@ func New(
 		p.Inapplicable = attestation.DefaultInapplicableFactors()
 		p.E2EEKeyBinding = provider.E2EEKeyBoundByACIGateway
 		p.RouterEvidence = false
-		p.E2EETest = provider.E2EETestVenice
-		p.AuthorizationKey = provider.AuthorizationKeyNone
+		p.E2EETest = provider.E2EETestNone
+		p.AuthorizationKey = provider.AuthorizationKeyVenice
 		p.AllowAuthorizedRetry = false
 		p.RoutesByModelKey = false
 		p.ACISessions = false
-		p.ReportRoute = provider.ReportRouteResolve
+		p.ReportRoute = provider.ReportRouteStatic
+		route, err := provider.NewResolvedRoute(cp.BaseURL, "")
+		if err != nil {
+			return nil, err
+		}
+		p.StaticRoute = route
 		p.UsesTLSBinding = false
 		p.SkipSigningKeyCache = false
 		p.SEVCertsFromProvider = false

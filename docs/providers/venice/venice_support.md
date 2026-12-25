@@ -15,6 +15,11 @@ A pending `e2ee_usable` result does not prevent its own probe. If the test
 cannot run, an enforced `e2ee_usable` fails. Offline verification and replay
 send no chat, even if a replay has no recorded result.
 
+The probe and encrypted proxy use the same request preparation and
+the configured relay authority. The probe owns a separate TLS client
+and closes it after the attempt. The quote binds the encryption key.
+It does not bind the relay TLS certificate.
+
 The proxy and standalone verification each make at most one
 [inference attempt](../../transport/retries.md#venice-and-nanogpt),
 even if connection setup fails. The [Venice migration guide](https://docs.venice.ai/guides/features/e2ee-migration)
@@ -66,6 +71,21 @@ mapping prevents the response from selecting a different verifier.
 | --- | --- | --- |
 | dstack | The model VM and the address of its secp256k1 key with the client nonce | [OS measurements](../../attestation_gaps/dstack_integrity.md), [runtime compose changes](../../attestation_gaps/near_compose_manager.md) and [image provenance](../../attestation_gaps/near_image_provenance.md) have separate limits. |
 | ACI/1 compatibility | The gateway VM and the same [address and nonce binding](../../../internal/provider/venice/reportdata.go) for the gateway key | The [gateway](../../attestation_gaps/aci_gateway.md) selects the inference host. The quote does not cover the full keyset. Teep receives no verified host session or signed chat receipt on this path. |
+
+With E2EE enabled, chat and Explore share the report and key in one
+authorization. A report query reads the current generation for the
+configured authority. An explicit `authority` query is invalid. With
+E2EE disabled, the proxy uses the report cache. With encryption enabled,
+even an allowed REPORTDATA failure prevents key admission. The proxy
+returns HTTP 502 without sending inference if it cannot authenticate the
+key of an otherwise allowed report.
+
+The [authorization store](../../transport/README.md) identifies the
+Venice key by configured authority and exact model. A key-only authorization
+does not establish a TLS pin. The one-hour limit on reuse bounds the time
+before a new verification. It cannot detect a [workload change](../../attestation_gaps/near_compose_manager.md#post-verification-deployments-are-invisible-to-check-once-verifiers)
+while the authorization remains valid. The compatibility gateway can supply
+an earlier expiry. Its quote does not authenticate that time.
 
 For ACI, online verification requires [gateway TCB and revocation checks](../../attestation_gaps/aci_gateway.md)
 against Intel PCS. The absence of an inference host quote does not exempt the gateway.

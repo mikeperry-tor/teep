@@ -14,6 +14,7 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
 	"github.com/13rac1/teep/internal/attestation"
+	"github.com/13rac1/teep/internal/config"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/provider/venice"
@@ -85,10 +86,18 @@ func (u *publicationUpstream) modelKeys() []string {
 // Venice E2EE encryptor and a TLS upstream that the production client trusts.
 func newPublicationTestServer(t *testing.T, authority *testtls.Authority, attester provider.Attester, upstream http.Handler) (*Server, *provider.Provider) {
 	t.Helper()
-	s, prov := newReportTestServer(t, attester)
-	prov.E2EE = true
+	// Use the report-cache path with the field encryptor that the test
+	// upstream implements. The test exercises publication, not routing.
+	cp := &config.Provider{Name: "nanogpt", BaseURL: authority.NewTLSServer(t, upstream).URL, E2EE: true, APIKey: "test-key"}
+	s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{cp.Name: cp}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	prov := s.providers[cp.Name]
+	prov.Attester = attester
 	prov.Encryptor = venice.NewE2EE()
-	prov.BaseURL = authority.NewTLSServer(t, upstream).URL
+	prov.Preparer = venice.NewPreparer(cp.APIKey)
 	return s, prov
 }
 
@@ -210,7 +219,7 @@ func TestBuildUpstreamBodySuccessMarksKeyPublication(t *testing.T) {
 		oldPub := publishTestReport(s, key, bindingReport())
 
 		w := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Replace(publicationTestBody, `"model":"model"`, `"model":"venice:model"`, 1)))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Replace(publicationTestBody, `"model":"model"`, `"model":"`+prov.Name+`:model"`, 1)))
 		req.Header.Set("Content-Type", "application/json")
 		s.ServeHTTP(w, req)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "hello") {

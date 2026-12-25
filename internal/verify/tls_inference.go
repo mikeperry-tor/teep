@@ -47,6 +47,9 @@ func standaloneAttesterForRoute(ctx context.Context, opts *Options, attester pro
 	if opts.prov.StaticRoute.Authority() == "" {
 		return nil, errors.New("dynamic provider has no route attester")
 	}
+	if opts.prov.StaticRoute.Authority() != route.Authority() {
+		return nil, errors.New("static attester authority differs from probe route")
+	}
 	return attester, nil
 }
 
@@ -171,9 +174,12 @@ func unprobedDetail(kind string) string {
 	return "not probed: the model serves " + kind + "; the verify probe sends a chat completion"
 }
 
-// The report defers the encryption check for canonical probes even
+// The report defers active key-only probes and canonical probes even
 // when the operator disables proxy encryption.
 func (opts *Options) deferEncryptionCheck() bool {
+	if !opts.prov.UsesTLSBinding {
+		return opts.pendingVeniceProbe()
+	}
 	return opts.Provider.E2EE || opts.prov.ACISessions
 }
 
@@ -232,8 +238,11 @@ type standaloneProbe struct {
 }
 
 func testStandaloneInference(ctx context.Context, opts *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, modelKey e2ee.NearModelKey, report *attestation.VerificationReport, client *http.Client) (*standaloneProbe, bool, error) {
-	if !opts.prov.UsesTLSBinding {
-		return nil, false, errors.New("unsupported TLS-binding inference provider")
+	if !opts.usesAuthorization() {
+		return nil, false, errors.New("unsupported standalone inference provider")
+	}
+	if !opts.prov.UsesTLSBinding && route.Authority() != opts.prov.StaticRoute.Authority() {
+		return nil, false, errors.New("key-only probe requires the configured authority")
 	}
 	prov := *opts.prov
 	prov.E2EE = !nearTLSOnly(opts)
@@ -268,8 +277,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	}
 	defer e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 	if opts.capture != nil {
-		// Record the exchange around the pinned transport, which still
-		// checks the attested SPKI before it sends the request.
+		// The recording wraps the selected transport without changing TLS checks.
 		recorded := *client
 		recorded.Transport = opts.capture.recordE2EE(client.Transport)
 		client = &recorded
@@ -287,6 +295,9 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 		return nil, prov.AllowAuthorizedRetry && prov.E2EE, &standaloneKeyRejectionError{sessions: prov.ACISessions}
 	}
 	if resp.StatusCode != http.StatusOK {
+		if !prov.UsesTLSBinding {
+			return nil, false, fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
 		return nil, false, standaloneInferenceError(resp, encrypted.EHBP, opts.Provider.APIKey)
 	}
 	if !prov.E2EE {

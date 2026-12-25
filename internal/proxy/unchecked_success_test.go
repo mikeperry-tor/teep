@@ -143,7 +143,7 @@ func TestRelayRefusesUncheckedSuccess(t *testing.T) {
 					bindTestEvidence(s, prov)
 					key := providerModelKey{prov.Name, "model"}
 					publishTestReport(s, key, bindingReport())
-					body := strings.Replace(publicationTestBody, `"model":"model"`, `"model":"venice:model"`, 1)
+					body := strings.Replace(publicationTestBody, `"model":"model"`, `"model":"`+prov.Name+`:model"`, 1)
 					if !stream {
 						body = strings.Replace(body, `"stream":true`, `"stream":false`, 1)
 					}
