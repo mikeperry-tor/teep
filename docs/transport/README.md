@@ -560,6 +560,16 @@ Metrics and reports must describe the route and authorization the request
 used. Explore uses the same endpoint handler for request normalization, guards,
 request counters, and active request gauges. Explore reports the E2EE outcome
 of the request even if the cache evicts or replaces its report during inference.
+Only a local attestation refusal can set `blocked` and attach a refusal
+report to an Explore inference result. The endpoint handler supplies the
+decision and report directly. For other non-200 results, Explore returns
+only the inner HTTP status in `error`. It never interprets an upstream
+error body as a report. For HTTP 200, Explore requires a JSON chat reply
+with a `choices` array. Each choice must contain a message object.
+An empty array and null message content are valid. Explore returns a
+fixed error for an invalid reply or a non-null top-level `error`. The
+chat endpoint keeps its own response handling.
+
 For NEAR field-encryption endpoints other than score (whose response field is
 plaintext), a successful relay must decrypt at least one response field to
 confirm E2EE; a role-only or empty reply cannot confirm it. For Venice chat, a

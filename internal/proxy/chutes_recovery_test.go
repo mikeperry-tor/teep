@@ -96,7 +96,7 @@ func TestChutesOuterRetryConfirmsSuccess(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		rec := newInferenceRecorder()
 		confirmed := false
-		s.endpointHandler(&chatEndpoint, func(_ *attestation.VerificationReport, encrypted bool) { confirmed = encrypted })(rec, req)
+		s.endpointHandler(&chatEndpoint, func(o inferenceObservation) { confirmed = o.e2eeConfirmed })(rec, req)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"choices":[]`) || enc.calls != chutesMaxAttempts+1 {
 			t.Fatalf("retry failed: status %d, attempts %d", rec.Code, enc.calls)
 		}
@@ -154,7 +154,7 @@ func TestChutesDeliveryFailure(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 				rec := &deliveryFailureWriter{inferenceRecorder: newInferenceRecorder(), flushAt: tc.flushAt}
 				confirmed := false
-				s.endpointHandler(&chatEndpoint, func(_ *attestation.VerificationReport, encrypted bool) { confirmed = encrypted })(rec, req)
+				s.endpointHandler(&chatEndpoint, func(o inferenceObservation) { confirmed = o.e2eeConfirmed })(rec, req)
 
 				out := rec.Body.String()
 				if rec.failed != (tc.flushAt > 0) || tc.flushAt == 0 && !strings.Contains(out, "event: error") || strings.Contains(out, "[DONE]") != (tc.flushAt == 2) || strings.Contains(out, "private") || !strings.Contains(out, `"choices":[]`) {

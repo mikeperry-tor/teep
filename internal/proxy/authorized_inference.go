@@ -33,8 +33,7 @@ type authorizedRequest struct {
 }
 
 type authorizedOutcome struct {
-	report                          *attestation.VerificationReport
-	e2eeConfirmed                   bool // This response confirmed E2EE, independent of prior requests.
+	inferenceObservation
 	status                          string
 	summary                         []slog.Attr // Completion summary: INFO for every request, also appended to failure warnings.
 	trace                           *tlsct.InferenceAttempt
@@ -369,7 +368,8 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 	}
 	if result.blocked != nil {
 		s.enforceReport(ctx, w, result.blocked, input.provider, input.key.Model())
-		out.report, out.status = result.blocked, "attestation_blocked"
+		out.inferenceObservation = inferenceObservation{report: result.blocked, blocked: true}
+		out.status = "attestation_blocked"
 		return out, errors.New("attestation blocked")
 	}
 	defer cleanupAuthorized(result.upstream)

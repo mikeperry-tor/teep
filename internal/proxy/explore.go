@@ -217,14 +217,20 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 	inner.Header.Set("Content-Type", "application/json")
 
 	rec := newInferenceRecorder()
-	var usedReport *attestation.VerificationReport
-	var usedE2EE bool
-	s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, encrypted bool) {
-		usedReport, usedE2EE = report, encrypted
-	})(rec, inner)
+	var observed inferenceObservation
+	s.endpointHandler(&chatEndpoint, func(o inferenceObservation) { observed = o })(rec, inner)
 
 	result := rec.Result()
 	defer result.Body.Close()
+	if observed.blocked {
+		return exploreInferResponse{
+			Model: model, Blocked: true, Report: observed.report,
+			Error: fmt.Sprintf("attestation blocked (HTTP %d)", result.StatusCode),
+		}
+	}
+	if result.StatusCode != http.StatusOK {
+		return exploreInferResponse{Model: model, Error: fmt.Sprintf("HTTP %d", result.StatusCode)}
+	}
 	const maxExploreRespBytes = 1 << 20
 	respBody, err := io.ReadAll(io.LimitReader(result.Body, maxExploreRespBytes+1))
 	if err != nil {
@@ -240,53 +246,41 @@ func (s *Server) loopbackInfer(ctx context.Context, model string, body []byte) e
 		}
 	}
 
-	if result.StatusCode != http.StatusOK {
-		// Try to parse as a verification report (502 blocked response).
-		var report attestation.VerificationReport
-		if err := json.Unmarshal(respBody, &report); err == nil && report.Provider != "" {
-			return exploreInferResponse{
-				Model:   model,
-				Blocked: true,
-				Report:  &report,
-				Error:   fmt.Sprintf("attestation blocked (HTTP %d)", result.StatusCode),
-			}
-		}
-		errBody := bytes.TrimSpace(respBody)
-		if len(errBody) > 512 {
-			errBody = append(errBody[:512], []byte("... (truncated)")...)
-		}
-		return exploreInferResponse{
-			Model: model,
-			Error: fmt.Sprintf("HTTP %d: %s", result.StatusCode, errBody),
-		}
+	responseText, ok := exploreChatText(respBody)
+	if !ok {
+		return exploreInferResponse{Model: model, Error: "invalid chat response"}
 	}
+	return exploreInferResponse{
+		Report:   observed.report,
+		Model:    model,
+		Response: responseText,
+		E2EE:     observed.e2eeConfirmed,
+	}
+}
 
-	// Parse OpenAI chat completion response to extract the reply text.
-	var chatResp struct {
+// Explore displays the first message only after checking every choice.
+// A message may have null content, for example when it contains tool calls.
+func exploreChatText(body []byte) (string, bool) {
+	var reply struct {
+		Error   *json.RawMessage `json:"error,omitempty"`
 		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
+			Message *struct {
+				Content string `json:"content,omitempty"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(respBody, &chatResp); err != nil {
-		return exploreInferResponse{
-			Model: model,
-			Error: fmt.Sprintf("failed to parse response: %v", err),
+	if _, _, err := jsonstrict.Unmarshal(body, &reply); err != nil || reply.Error != nil || reply.Choices == nil {
+		return "", false
+	}
+	for _, choice := range reply.Choices {
+		if choice.Message == nil {
+			return "", false
 		}
 	}
-
-	var responseText string
-	if len(chatResp.Choices) > 0 {
-		responseText = chatResp.Choices[0].Message.Content
+	if len(reply.Choices) == 0 {
+		return "", true
 	}
-
-	return exploreInferResponse{
-		Report:   usedReport,
-		Model:    model,
-		Response: responseText,
-		E2EE:     usedE2EE,
-	}
+	return reply.Choices[0].Message.Content, true
 }
 
 // inferenceRecorder collects the explore response in memory. Its writes never

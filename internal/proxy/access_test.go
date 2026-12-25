@@ -353,8 +353,8 @@ func TestAccessControls_ExploreInferLoopback(t *testing.T) {
 	if err != nil || len(unknown) > 0 || len(missing) > 0 {
 		t.Fatalf("decode Explore response: %v, unknown %v, missing %v", err, unknown, missing)
 	}
-	if resp.Error != `HTTP 500: provider "venice" has no path configured for chat` {
-		t.Fatal("expected the chat handler to report a missing endpoint path")
+	if resp.Error != "HTTP 500" {
+		t.Fatal("expected the status of the missing endpoint path")
 	}
 }
 

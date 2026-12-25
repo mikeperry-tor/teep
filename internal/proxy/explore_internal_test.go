@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider"
 	"github.com/13rac1/teep/internal/tlsct/testtls"
 )
@@ -208,8 +212,8 @@ func TestLoopbackInfer_HTTPError(t *testing.T) {
 	if resp.Error == "" {
 		t.Fatal("expected error for HTTP 400")
 	}
-	if !strings.Contains(resp.Error, "HTTP 400") {
-		t.Errorf("error = %q, want to contain 'HTTP 400'", resp.Error)
+	if resp.Error != "HTTP 400" {
+		t.Error("expected only HTTP 400")
 	}
 }
 
@@ -231,6 +235,41 @@ func TestLoopbackInfer_BlockedResponse(t *testing.T) {
 	}
 	if resp.Report.Provider != "testprov" {
 		t.Errorf("report.Provider = %q, want testprov", resp.Report.Provider)
+	}
+}
+
+func TestLoopbackInfer_InvalidReply(t *testing.T) {
+	for _, body := range []string{
+		`{"provider":"testprov","factors":[]}`,
+		`{"choices":[],"choices":[]}`,
+		`{"choices":[null]}`,
+		`{"choices":[{}]}`,
+		`{"choices":[{"message":null}]}`,
+		`{"choices":[{"message":{"content":"first"}},null]}`,
+		`{"choices":[],"error":{"message":"failed"}}`,
+		`{"choices":[{"message":{"content":"first"}}],"error":"failed"}`,
+		`{"choices":null}`,
+		`{"choices":[{"message":{"content":true}}]}`,
+	} {
+		s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, body)
+		})
+		got := s.loopbackInfer(t.Context(), "testprov:test-model", []byte(`{"model":"testprov:test-model","messages":[{"role":"user","content":"hi"}]}`))
+		if got.Error != "invalid chat response" || got.Blocked || got.Report != nil || got.Response != "" || got.E2EE {
+			t.Error("expected a fixed error without a report for invalid chat JSON")
+		}
+	}
+}
+
+func TestLoopbackInfer_NullableContent(t *testing.T) {
+	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":null}}],"error":null}`)
+	})
+	got := s.loopbackInfer(t.Context(), "testprov:test-model", []byte(`{"model":"testprov:test-model","messages":[{"role":"user","content":"hi"}]}`))
+	if got.Error != "" || got.Blocked || got.Response != "" {
+		t.Error("expected a valid reply with nullable content")
 	}
 }
 
@@ -340,27 +379,58 @@ func TestHandleExploreAttest_NoAttester(t *testing.T) {
 	}
 }
 
-func TestLoopbackInfer_LargeErrorBodyTruncated(t *testing.T) {
-	largeBody := strings.Repeat("x", 2000)
-	s := newExploreTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, largeBody, http.StatusInternalServerError)
+func TestExploreUpstreamErrors(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, authority *testtls.Authority) {
+		t.Helper()
+		const marker = "private-upstream-error"
+		for _, tc := range []struct {
+			name string
+			code int
+			body string
+		}{
+			{"short", 400, marker},
+			{"report", 502, `{"provider":"venice","model":"model","factors":[]}`},
+			{"large", 500, strings.Repeat(marker, (1<<20)/len(marker)+1)},
+		} {
+			for _, authorized := range []bool{false, true} {
+				path := "report-cache"
+				if authorized {
+					path = "authorization"
+				}
+				t.Run(path+"/"+tc.name, func(t *testing.T) {
+					var calls atomic.Int32
+					upstream := func(w http.ResponseWriter, _ *http.Request) {
+						calls.Add(1)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.code)
+						_, _ = io.WriteString(w, tc.body)
+					}
+					var s *Server
+					model := "testprov:test-model"
+					if authorized {
+						ts := authority.NewTLSServer(t, http.HandlerFunc(upstream))
+						s, _, _ = veniceStoreServer(t, ts.URL, attestation.FormatDstack, true)
+						model = "venice:model"
+					} else {
+						s = newExploreTestServer(t, upstream)
+					}
+					req := httptest.NewRequest(http.MethodPost, "/explore/infer", strings.NewReader(`{"model":"`+model+`"}`))
+					rec := httptest.NewRecorder()
+					s.handleExploreInfer(rec, req)
+					if calls.Load() != 1 || rec.Code != http.StatusOK {
+						t.Fatal("expected one upstream call and an Explore result")
+					}
+					var got exploreInferResponse
+					if _, _, err := jsonstrict.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+						t.Fatal("invalid Explore response")
+					}
+					if got.Error != fmt.Sprintf("HTTP %d", tc.code) || got.Report != nil || got.Blocked || got.Response != "" || got.E2EE || strings.Contains(rec.Body.String(), marker) {
+						t.Error("Explore must report only the HTTP status for an upstream error")
+					}
+				})
+			}
+		}
 	})
-
-	body, _ := json.Marshal(map[string]any{
-		"model":    "testprov:test-model",
-		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-	})
-
-	resp := s.loopbackInfer(context.Background(), "testprov:test-model", body)
-	if resp.Error == "" {
-		t.Fatal("expected error")
-	}
-	if len(resp.Error) > 600 {
-		t.Errorf("error body not truncated: len=%d", len(resp.Error))
-	}
-	if !strings.Contains(resp.Error, "truncated") {
-		t.Error("truncated error should contain 'truncated' indicator")
-	}
 }
 
 func TestHandleExplorePage_WithProviders(t *testing.T) {

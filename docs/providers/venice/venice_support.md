@@ -80,8 +80,10 @@ the upstream name and evidence before adding or migrating a model.
 Restart teep to replace the policy and discard cached authorizations.
 An empty list, repeated model ID or unsupported protocol prevents startup.
 An alias needs its own route even if it shares an upstream name.
-Chat, Explore and report requests for an unlisted model return HTTP 400
-with `unknown_model` before teep contacts Venice.
+Teep refuses an unlisted Venice model before it contacts Venice.
+Chat, `/explore/attest` and report requests return HTTP 400 with
+`unknown_model`. For a recognized Venice prefix, `/explore/infer` returns
+HTTP 200 with `error` set to `HTTP 400` in the [Explore result](../../transport/README.md).
 
 Both `serve` and `verify` require an exact match, including case, with
 E2EE on or off. Teep requests `/api/v1/tee/attestation` with the model

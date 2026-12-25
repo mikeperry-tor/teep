@@ -68,7 +68,7 @@ func veniceStoreChat(ctx context.Context, s *Server, stream bool) (int, bool) {
 	req.Header.Set("Content-Type", "application/json")
 	w := newInferenceRecorder()
 	confirmed := false
-	s.endpointHandler(&chatEndpoint, func(report *attestation.VerificationReport, ok bool) { confirmed = ok && report != nil })(w, req)
+	s.endpointHandler(&chatEndpoint, func(o inferenceObservation) { confirmed = o.e2eeConfirmed && o.report != nil })(w, req)
 	return w.Code, confirmed
 }
 

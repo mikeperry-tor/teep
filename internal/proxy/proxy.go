@@ -1744,11 +1744,25 @@ func (ep *endpointConfig) normalizeModel(prov *provider.Provider, contentType st
 	return rewriteModelInBody(contentType, body, ep.contentType, model)
 }
 
-// endpointHandler shares request normalization, routing, accounting, and
-// inference with Explore. The optional observer belongs to that one request
-// and receives its E2EE outcome. TLS-binding providers also return the
-// authorization report used by the final attempt.
-func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.VerificationReport, bool)) http.HandlerFunc {
+// inferenceObservation belongs to one request. Only a local attestation
+// refusal sets blocked. An upstream failure can also have a report.
+type inferenceObservation struct {
+	report        *attestation.VerificationReport
+	blocked       bool
+	e2eeConfirmed bool
+}
+
+type inferenceObserver func(inferenceObservation)
+
+func (observe inferenceObserver) record(result inferenceObservation) {
+	if observe != nil {
+		observe(result)
+	}
+}
+
+// endpointHandler shares request normalization, routing, accounting and
+// inference with Explore. The observer receives the final attempt's outcome.
+func (s *Server) endpointHandler(ep *endpointConfig, observe inferenceObserver) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := reqid.WithID(r.Context(), reqid.New())
 		requestStart := time.Now()
@@ -1902,9 +1916,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 				contentType = r.Header.Get("Content-Type")
 			}
 			outcome := s.handleAuthorizedEndpoint(ctx, w, &authorizedRequest{provider: prov, route: route, key: key, body: body, model: upstreamModel, stream: stream, path: endpointPath, endpoint: ep.endpointType, contentType: contentType})
-			if observe != nil {
-				observe(outcome.report, outcome.e2eeConfirmed)
-			}
+			observe.record(outcome.inferenceObservation)
 			status, attestDur, e2eeDur, upstreamDur = outcome.status, outcome.attestDur, outcome.e2eeDur, outcome.upstreamDur
 			completionDiagnostics = outcome.summary
 			return
@@ -1929,6 +1941,9 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 		ar, failStatus := s.attestAndCache(ctx, w, prov, upstreamModel, ms)
 		attestDur = ar.AttestDur
 		if failStatus != "" {
+			if ar.Report != nil {
+				observe.record(inferenceObservation{report: ar.Report, blocked: true})
+			}
 			status = failStatus
 			return
 		}
@@ -1953,9 +1968,7 @@ func (s *Server) endpointHandler(ep *endpointConfig, observe func(*attestation.V
 
 		ms.compatibilityResponse(ctx, s.log(), ar.Report)
 		encrypted := ar.E2EEActive && !rr.e2eeUnconfirmed
-		if observe != nil {
-			observe(nil, encrypted)
-		}
+		observe.record(inferenceObservation{e2eeConfirmed: encrypted})
 		if encrypted {
 			ms.exchange.record(attestation.FactorE2EEUsable, true, false)
 			s.markReportE2EEUsable(providerModelKey{prov.Name, cacheModelFor(ctx, upstreamModel)}, ar.Publication, ar.Report)
@@ -2342,7 +2355,8 @@ func chuteIDOf(meta *e2ee.ChutesE2EE) string {
 	return meta.ChuteID
 }
 
-// attestResult holds the outcome of attestAndCache on success. Publication is
+// attestResult holds the outcome of attestAndCache on success or the
+// refused report on a local block. Publication is
 // the report cache publication number of Report. Request outcomes change
 // report state only for this publication. Outcomes compare publication
 // numbers, not report pointers: a copy that records e2ee_usable keeps the number.
@@ -2393,7 +2407,7 @@ func (s *Server) attestAndCache(
 	if !s.enforceReport(ctx, w, report, prov, upstreamModel) {
 		s.stats.errors.Add(1)
 		ms.errors.Add(1)
-		return &attestResult{AttestDur: time.Since(attestStart)}, "blocked"
+		return &attestResult{Report: report, AttestDur: time.Since(attestStart)}, "blocked"
 	}
 
 	e2eeActive := prov.E2EE && report.ReportDataBindingPassed()

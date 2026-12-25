@@ -321,6 +321,16 @@ func TestAuthorizationBlockedInferenceNeverForwards(t *testing.T) {
 				t.Fatalf("blocked status=%d want %d", rec.Code, status)
 			}
 		}
+		const model = "neardirect:explore-model"
+		body := []byte(`{"model":"neardirect:explore-model","messages":[{"role":"user","content":"test"}]}`)
+		blocked := server.loopbackInfer(t.Context(), model, body)
+		if !blocked.Blocked || blocked.Report == nil || !blocked.Report.Blocked() || blocked.Report.Provider != prov.Name || blocked.Error != "attestation blocked (HTTP 502)" {
+			t.Fatal("Explore lost the local refusal")
+		}
+		cooldown := server.loopbackInfer(t.Context(), model, body)
+		if cooldown.Blocked || cooldown.Report != nil || cooldown.Error != "HTTP 503" {
+			t.Fatal("Explore treated cooldown as an attestation report")
+		}
 		if requests.Load() != 0 || len(server.authorizations.snapshots()) != 0 {
 			t.Fatal("failed factor authorized inference")
 		}
