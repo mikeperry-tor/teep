@@ -193,10 +193,11 @@ the other failures you intend to allow. A global
 `allow_fail` entry can also affect [canonical suite validation](../../internal/attestation/report.go).
 Canonical v2 enforces custody by default. If policy allows custody to fail,
 v2 can use a keyset that expires more than 365 days in the future.
-[Proxy publication](../../internal/proxy/authorization.go) still rejects
-missing or past expiration times. The [standalone TLS probe](../../internal/verify/tls_inference.go)
-can send a synthetic request with an expired canonical v2 keyset under
-that override. A later receipt check cannot prevent the send. Keep custody
+Both [proxy publication](../../internal/proxy/authorization.go) and the
+[standalone TLS probe](../../internal/verify/tls_inference.go) reject
+missing or expired keysets. Before each attempt, including a retry after a
+failed dial or a session refusal, the probe requires a future `not_after`
+for v2 and v2.1. A custody exception cannot extend this lifetime. Keep custody
 enforced on canonical routes. Canonical v2.1 requires custody to pass
 before teep selects the X25519 key.
 
@@ -438,7 +439,7 @@ revocation. Explicit offline verification skips both checks.
 | Verification Area | Enforced / Default Behavior | Allowed Failures & Pending Work |
 | --- | --- | --- |
 | Gateway TDX & identity | The five gateway quote chain factors (`gateway_tee_quote_present`, `gateway_tee_quote_structure`, `gateway_tee_cert_chain`, `gateway_tee_quote_signature`, `gateway_tee_debug_disabled`), `gateway_compose_binding`, `gateway_event_log_integrity`, `gateway_tee_reportdata_binding`, `gateway_tee_tcb_current`, `gateway_tee_tcb_not_revoked` and `aci_key_custody` are enforced fail-closed; empty `evidence.quote` rejected at parser; missing verified gateway TDX fails `evidence_verified` (cannot be allowed). | `gateway_cpu_id_registry`, `gateway_tee_measurement` (`aci.GatewayMeasurementPolicy`), `gateway_tee_hardware_config`, `gateway_tee_boot_config` in `ACIDefaultAllowFail`; `aci.GatewayImages` image digests/provenance not enforced (`component_recognition` in `ACIDefaultAllowFail`). |
-| Nonce & keyset expiry | `nonce_match` / `gateway_nonce_match` enforced on Venice; `teep serve` sends nothing under a keyset from its `not_after` on (missing/invalid `not_after` counts as expired, and >365 days ahead fails); Phala Cloud enforces `X-ACI-Keyset-Digest` on HTTP 200. | `nonce_match` / `gateway_nonce_match` allowed on NanoGPT & Phala Cloud (no echoed nonce); `X-ACI-Keyset-Digest` unchecked on Venice & NanoGPT (`ACIKeysetDigest` empty on compatibility route). |
+| Nonce & keyset expiry | `nonce_match` / `gateway_nonce_match` enforced on Venice; `teep serve` and `teep verify` reject missing or expired keysets from `not_after` on. The [custody policy](#aci-encryption-suites) determines whether v2 can use a lifetime over 365 days; Phala Cloud enforces `X-ACI-Keyset-Digest` on HTTP 200. | `nonce_match` / `gateway_nonce_match` allowed on NanoGPT & Phala Cloud (no echoed nonce); `X-ACI-Keyset-Digest` unchecked on Venice & NanoGPT (`ACIKeysetDigest` empty on compatibility route). |
 | Compatibility routes | The gateway key must match the quote for encrypted traffic. | Venice and NanoGPT allow the [session, host, receipt and transformation failures](#compatibility-session-and-receipt-evidence) by default. |
 | Inference host & GPU | Phala Cloud enforces `aci_session_verified` (bounded fetch + `aci_session_ids` pinning) and `aci_receipt_verified` (`teep serve` + `teep verify`). NanoGPT enforces `nvidia_signature` and `nvidia_nonce_client_bound`. | Core host `tee_*` (11 factors), `intel_pcs_collateral`, `measured_model_weights`, `event_log_integrity`, `cpu_id_registry`, `cpu_gpu_chain`, `aci_backend_named`, `compose_binding`, `component_recognition` in `ACIDefaultAllowFail`. Venice adds `nvidia_signature` and `nvidia_nonce_client_bound` (`VeniceACIDefaultAllowFail`); Phala Cloud allows GPU factors (`PhalaCloudACIDefaultAllowFail`). The session audit does not move the host factors out of the allow-fail list: it checks other evidence with other policies (built-in measurement lists, the session nonce), and `aci_session_verified` lists those checks in its detail. |
 | E2EE & channel | `registry.New` sets `E2EEKeyBoundByACIGateway` for Venice, Phala Cloud and NanoGPT, so `Provider.GatewayBindsE2EEKey` routes E2EE auth of an ACI/1 response through `gateway_tee_reportdata_binding`. Phala Cloud enforces `tls_key_binding` (`tee.redpill.ai`) + E2EE v2.1 or v2 on eligible keysets (`aci.E2EE`, `e2ee.ACIv2Session`, refusing requests before sending when free text appears in unsupported fields such as tools, functions, prediction, or a JSON schema). Venice uses `internal/e2ee/venice.go`. | NanoGPT E2EE off by default until NanoGPT forwards E2EE v2; receipt verification pending for `teep verify --reverify`. |

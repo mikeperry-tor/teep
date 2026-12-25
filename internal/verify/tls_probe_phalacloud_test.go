@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
@@ -571,6 +572,7 @@ func TestStandalonePhalaCloudV21(t *testing.T) {
 				t.Errorf("receipt failed, tail=%s", tail)
 			}
 		}
+		report.ACIKeysetNotAfter = raw.ACIKeysetNotAfter
 		report.TLSAuthority, report.TLSKeyFP = route.Authority(), hex.EncodeToString(fp[:])
 		report.Factors = append(report.Factors,
 			attestation.FactorResult{Name: attestation.FactorTEEReportData, Status: attestation.Pass},
@@ -585,6 +587,14 @@ func TestStandalonePhalaCloudV21(t *testing.T) {
 		for _, version := range []string{"2", "2.1"} {
 			t.Run("retry "+version, func(t *testing.T) {
 				testProbeRetrySuite(t, opts, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, version)
+			})
+		}
+		for _, tc := range []string{"missing", "expired v2", "expired v2.1", "expired refresh", "expired dial retry"} {
+			t.Run(tc, func(t *testing.T) {
+				if tc == "expired dial retry" {
+					ts.Close()
+				}
+				testProbeKeysetExpiry(t, opts, route, gw, verificationOutcome{raw: raw, report: report.Clone()}, tc)
 			})
 		}
 	})
@@ -607,7 +617,7 @@ func testProbeRetrySuite(t *testing.T, opts *Options, route provider.ResolvedRou
 	}
 	local := *opts
 	local.Offline = true // The local TLS server has no CT proof.
-	result, err := runTLSProbeAttempts(t.Context(), &local, &route, initial, refresh)
+	result, err := runTLSProbeAttempts(t.Context(), &local, &route, initial, func() time.Time { return time.Unix(probeSessionExpires, 0) }, refresh)
 	if !local.prov.AllowAuthorizedRetry {
 		if err != nil || refreshed || gw.calls.Load()-before != 1 || result.e2ee == nil || result.e2ee.Err == nil || !result.report.Blocked() {
 			t.Fatalf("single attempt: calls=%d refresh=%v error=%v", gw.calls.Load()-before, refreshed, err)
@@ -627,5 +637,56 @@ func testProbeRetrySuite(t *testing.T, opts *Options, route provider.ResolvedRou
 		}
 	} else if calls != 3 || result.e2ee.Err != nil || result.e2ee.Receipt == nil || result.e2ee.Receipt.Err != nil || result.report.Blocked() {
 		t.Fatalf("retry: calls %d, err %v", calls, result.e2ee.Err)
+	}
+}
+
+func testProbeKeysetExpiry(t *testing.T, opts *Options, route provider.ResolvedRoute, gw *probeGateway, initial verificationOutcome, scenario string) {
+	t.Helper()
+	local := *opts
+	local.Offline = true // The local TLS server has no CT proof.
+	before := gw.calls.Load()
+	gw.configure(func(p *probeGateway) { p.refuse = true })
+	ctx := t.Context()
+	expiry := initial.report.ACIKeysetNotAfter
+	var clock atomic.Int64
+	clock.Store(expiry)
+	var dials atomic.Int32
+	wantCalls := int64(0)
+	switch scenario {
+	case "missing":
+		initial.report.ACIKeysetNotAfter = 0
+	case "expired v2":
+		initial.report.ACIV2Permitted, initial.report.ACIV21Key, initial.report.ACIV21KeyID = true, "", ""
+		initial.report.Factors = append(initial.report.Factors, attestation.FactorResult{Name: attestation.FactorACIKeyCustody, Status: attestation.Fail})
+		clock.Store(expiry + 1)
+	case "expired refresh":
+		clock.Store(expiry - 1)
+		wantCalls = 1
+	case "expired dial retry":
+		clock.Store(expiry - 1)
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{ConnectDone: func(_, _ string, err error) {
+			if err != nil {
+				dials.Add(1)
+				clock.Store(expiry)
+			}
+		}})
+	}
+	now := func() time.Time { return time.Unix(clock.Load(), 0) }
+	refreshed := false
+	refresh := func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error) {
+		refreshed = true
+		next := initial.report.Clone()
+		next.ACIKeysetNotAfter = clock.Load()
+		return verificationOutcome{report: next, raw: initial.raw}, nil
+	}
+	got, err := runTLSProbeAttempts(ctx, &local, &route, initial, now, refresh)
+	if calls := int64(gw.calls.Load() - before); calls != wantCalls || refreshed != (scenario == "expired refresh") {
+		t.Errorf("gateway calls = %d, refreshed = %v", calls, refreshed)
+	}
+	if scenario == "expired dial retry" && dials.Load() != 1 {
+		t.Errorf("failed dials = %d, want one", dials.Load())
+	}
+	if err != nil || got.e2ee == nil || got.e2ee.Err == nil || !strings.Contains(got.e2ee.Err.Error(), "not_after") || !got.report.Blocked() {
+		t.Fatal("expected keyset expiry to block the standalone probe")
 	}
 }

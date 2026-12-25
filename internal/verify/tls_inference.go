@@ -80,10 +80,10 @@ func runTLSVerification(ctx context.Context, opts *Options, route *provider.Reso
 	if err != nil || opts.Offline || opts.replay || opts.CapturedE2EE != nil || opts.Provider.APIKey == "" || current.report.Blocked() {
 		return current, err
 	}
-	return runTLSProbeAttempts(logical, opts, route, current, runEvidence)
+	return runTLSProbeAttempts(logical, opts, route, current, time.Now, runEvidence)
 }
 
-func runTLSProbeAttempts(logical context.Context, opts *Options, route *provider.ResolvedRoute, current verificationOutcome, evidence func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error)) (verificationOutcome, error) {
+func runTLSProbeAttempts(logical context.Context, opts *Options, route *provider.ResolvedRoute, current verificationOutcome, now func() time.Time, evidence func(context.Context, *Options, *provider.ResolvedRoute) (verificationOutcome, error)) (verificationOutcome, error) {
 	var err error
 	var client *http.Client
 	var identity tlsct.TransportIdentity
@@ -110,6 +110,9 @@ func runTLSProbeAttempts(logical context.Context, opts *Options, route *provider
 			return current, false, errors.New("attestation does not authorize the configured inference mode")
 		}
 		if opts.prov.ACISessions {
+			if report.ACIKeysetExpired(now()) {
+				return current, false, errors.New("ACI keyset not_after is missing or expired")
+			}
 			if err := suite.Check(report); err != nil {
 				return current, false, err
 			}
