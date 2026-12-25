@@ -11,6 +11,15 @@ import (
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
+// InferenceRejection limits v4 to the gateway's pre-inference stale
+// pin response. A v3 field decryption error cannot authorize v4 replay.
+func InferenceRejection(resp *http.Response, prov *Provider, path, model string) (bool, error) {
+	if prov.UsesNearV4(model) && (resp == nil || resp.StatusCode != http.StatusMisdirectedRequest) {
+		return false, nil
+	}
+	return KeyRejection(resp, prov, path)
+}
+
 // KeyRejection inspects only a documented pre-inference rejection envelope.
 // It restores the bounded body for ordinary error handling and never logs it.
 // For Phala Cloud the envelope is the ACI/1 refusal of pinned sessions

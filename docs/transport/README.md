@@ -98,7 +98,8 @@ use the TLS 1.2 exception for `kdsintf.amd.com`. See
 Resolve an immutable request route before verification or encryption. Do not
 change a shared provider's endpoint while another request can use it.
 Discovery must reject ambiguous model mappings. Authorization identity
-includes provider, model, and route authority. Tinfoil cloud is the exception:
+includes provider, model, and route authority. NearCloud also distinguishes
+[sealed v4 chat](../api_support.md#nearcloud-sealed-chat) from v3. Tinfoil cloud is the exception:
 its evidence authenticates a model-independent router, so models share one
 provider-and-authority authorization generation. Transport identity includes
 the canonical HTTPS authority and attested SPKI.
@@ -240,13 +241,13 @@ cache is empty. A decryption failure on a report that expired without a
 replacement still invalidates. A successful E2EE round trip records the
 `e2ee_usable` result in a copy of the cached report only if the cache still
 holds that publication. The copy keeps the publication number and the fetch
-time, so the success does not extend the report's lifetime. A NEAR request
+time, so the success does not extend the report's lifetime. A NEAR field-encrypted request
 that the caller cancels also records it when the cancellation is its only
 failure and teep decrypted at least one response field of it. The field is
 encrypted to the request's key and read over the attested TLS connection,
 which is the same evidence as a complete response. The request keeps
-`status=canceled`. Other providers record it only after a complete response;
-for canonical ACI encryption that includes the receipt check.
+`status=canceled`. Sealed v4 chat and other providers require a complete response.
+For canonical ACI encryption that includes the receipt check.
 
 In `serve`, teep checks the actual response without sending a test chat.
 Standalone `verify` can send a diagnostic request. A cached E2EE success

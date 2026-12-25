@@ -180,7 +180,7 @@ func TestAnnotateModel(t *testing.T) {
 		{"venice", json.RawMessage(`{"id":"m","teep":{"e2ee_enabled":true}}`), "venice:m"},
 	}
 	for _, tc := range tests {
-		result, err := annotateModel(tc.provName, teep, tc.model)
+		result, err := annotateModel(&provider.Provider{Name: tc.provName}, tc.model)
 		if err != nil {
 			t.Errorf("annotateModel(%q, %s): %v", tc.provName, tc.model, err)
 			continue
@@ -200,14 +200,14 @@ func TestAnnotateModel(t *testing.T) {
 }
 
 func TestAnnotateModel_MissingID(t *testing.T) {
-	_, err := annotateModel("test", json.RawMessage(`{}`), json.RawMessage(`{"object":"model"}`))
+	_, err := annotateModel(&provider.Provider{Name: "test"}, json.RawMessage(`{"object":"model"}`))
 	if err == nil {
 		t.Error("expected error for missing id field")
 	}
 }
 
 func TestAnnotateModel_InvalidJSON(t *testing.T) {
-	_, err := annotateModel("test", json.RawMessage(`{}`), json.RawMessage(`not json`))
+	_, err := annotateModel(&provider.Provider{Name: "test"}, json.RawMessage(`not json`))
 	if err == nil {
 		t.Error("expected error for invalid JSON")
 	}
@@ -219,7 +219,7 @@ func TestModelTeepMember(t *testing.T) {
 	s := newCoverageServer(t, "neardirect")
 	prov := s.providers["neardirect"]
 	var on teepModelInfo
-	if err := json.Unmarshal(modelTeepMember(prov), &on); err != nil {
+	if err := json.Unmarshal(modelTeepMember(prov, ""), &on); err != nil {
 		t.Fatal(err)
 	}
 	dash := s.buildDashboardData().Providers["neardirect"]
@@ -234,7 +234,7 @@ func TestModelTeepMember(t *testing.T) {
 	}
 	off := *prov
 	off.E2EE = false
-	if got := string(modelTeepMember(&off)); got != `{"e2ee_enabled":false,"e2ee_covers":[],"e2ee_does_not_cover":[]}` {
+	if got := string(modelTeepMember(&off, "")); got != `{"e2ee_enabled":false,"e2ee_covers":[],"e2ee_does_not_cover":[]}` {
 		t.Errorf("E2EE off: teep = %s", got)
 	}
 }

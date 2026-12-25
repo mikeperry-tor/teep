@@ -614,3 +614,16 @@ func TestRun_CaptureOnFetchError(t *testing.T) {
 		t.Errorf("manifest.Error = %q, want mention of 'fetch attestation'", m.Error)
 	}
 }
+
+func TestNearV4RejectsUnversionedCapture(t *testing.T) {
+	cp := &config.Provider{Name: "nearcloud", NearV4Models: []string{"m"}, E2EE: true}
+	for _, opts := range []Options{{replay: true}, {CapturedE2EE: &attestation.E2EETestResult{Attempted: true}}, {CaptureDir: t.TempDir()}} {
+		opts.Provider = cp
+		opts.ProviderName = cp.Name
+		opts.ModelName = "m"
+		opts.Config = &config.Config{}
+		if _, err := Run(t.Context(), &opts); err == nil || !strings.Contains(err.Error(), "captures omit") {
+			t.Fatalf("capture: %v", err)
+		}
+	}
+}

@@ -158,6 +158,7 @@ func NoUnprobedModels(string) (string, bool) { return "", false }
 //
 // The zero value is not useful; construct with registry.New or fill fields directly.
 type Provider struct {
+	NearV4Selected func(string) bool
 	// Name is the canonical provider identifier (e.g. "venice", "neardirect").
 	Name string
 
@@ -357,4 +358,9 @@ func (p *Provider) GatewayBindsE2EEKey(format attestation.BackendFormat) bool {
 // even when the operator has disabled proxy encryption.
 func (p *Provider) UsesAuthorization(encrypted bool) bool {
 	return p.UsesTLSBinding || (encrypted && p.AuthorizationKey == AuthorizationKeyVenice)
+}
+
+// UsesNearV4 selects sealed chat before authorization for an exact model.
+func (p *Provider) UsesNearV4(model string) bool {
+	return p.NearV4Selected != nil && p.NearV4Selected(model)
 }

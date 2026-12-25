@@ -254,28 +254,39 @@ func boundBody(full map[string]json.RawMessage, session *NearCloudSession) ([]by
 // EncryptXChaCha20WithAAD is EncryptXChaCha20 with associated data, such as
 // the NearRequestAAD of an E2EE v3 request field.
 func EncryptXChaCha20WithAAD(plaintext []byte, recipientX25519Pub *ecdh.PublicKey, aad []byte) (string, error) {
+	wire, secret, err := sealNearRequest(plaintext, recipientX25519Pub, aad)
+	clear(secret)
+	return wire, err
+}
+
+// The caller clears the secret after deriving all response keys.
+func sealNearRequest(plaintext []byte, recipientX25519Pub *ecdh.PublicKey, aad []byte) (ciphertext string, secret []byte, err error) {
 	ephPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return "", fmt.Errorf("generate ephemeral x25519 key: %w", err)
+		return "", nil, fmt.Errorf("generate ephemeral x25519 key: %w", err)
 	}
 
 	shared, err := ephPriv.ECDH(recipientX25519Pub)
 	if err != nil {
-		return "", fmt.Errorf("x25519 ecdh: %w", err)
+		return "", nil, fmt.Errorf("x25519 ecdh: %w", err)
 	}
 
-	defer clear(shared)
+	defer func() {
+		if err != nil {
+			clear(shared)
+		}
+	}()
 	key := deriveKeyEd25519(shared)
 	defer clear(key)
 
 	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
-		return "", fmt.Errorf("create xchacha20: %w", err)
+		return "", nil, fmt.Errorf("create xchacha20: %w", err)
 	}
 
 	nonce := make([]byte, chacha20poly1305.NonceSizeX) // 24 bytes
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", fmt.Errorf("generate nonce: %w", err)
+	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", nil, fmt.Errorf("generate nonce: %w", err)
 	}
 
 	ct := aead.Seal(nil, nonce, plaintext, aad)
@@ -286,7 +297,7 @@ func EncryptXChaCha20WithAAD(plaintext []byte, recipientX25519Pub *ecdh.PublicKe
 	wire = append(wire, nonce...)
 	wire = append(wire, ct...)
 
-	return hex.EncodeToString(wire), nil
+	return hex.EncodeToString(wire), shared, nil
 }
 
 // DecryptXChaCha20 decrypts a hex-encoded NearCloud E2EE ciphertext using the

@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -618,4 +619,32 @@ func TestIntegration_NearCloud_Score_E2EE(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", resp.StatusCode, respBody)
 	}
 	assertScoreResponse(t, respBody)
+}
+
+// TestIntegration_NearCloudV4 checks both client modes through the online
+// gateway with the same policy as serve.
+func TestIntegration_NearCloudV4(t *testing.T) {
+	skipNearCloudIntegration(t)
+	const upstream = "Qwen/Qwen3-VL-30B-A3B-Instruct"
+	const model = "nearcloud:" + upstream
+	cfg := integrationNearCloudE2EEConfig(t)
+	cfg.Providers["nearcloud"].NearV4Models = []string{upstream}
+
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			srv := newProxyServer(t, cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
+			defer cancel()
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, stream), stream, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f, ok := findFactor(report.Factors, attestation.FactorE2EEUsable); !ok || f.Status != attestation.Pass || !strings.HasPrefix(f.Detail, "NEAR v4 ") {
+				t.Fatal("missing verified v4 response")
+			}
+			if report.Blocked() || report.Model != upstream || report.Provider != "nearcloud" {
+				t.Fatal("unexpected NEAR Cloud report")
+			}
+		})
+	}
 }

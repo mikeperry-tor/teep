@@ -93,6 +93,7 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 	local := *opts
 	if opts.Provider != nil {
 		snapshot := *opts.Provider
+		snapshot.NearV4Models = slices.Clone(snapshot.NearV4Models)
 		snapshot.Routes = slices.Clone(snapshot.Routes)
 		local.Provider = &snapshot
 	}
@@ -107,6 +108,9 @@ func Run(ctx context.Context, opts *Options) (report *attestation.VerificationRe
 	var err error
 	if local.prov, err = local.newProvider(); err != nil {
 		return nil, err
+	}
+	if local.prov.UsesNearV4(local.ModelName) && (local.replay || local.CapturedE2EE != nil || local.CaptureDir != "") {
+		return nil, errors.New("NEAR v4 requires live verification because captures omit the encryption version")
 	}
 	if local.prov.ValidateModel != nil {
 		if err := local.prov.ValidateModel(local.ModelName); err != nil {

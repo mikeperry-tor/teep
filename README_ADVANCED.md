@@ -70,6 +70,22 @@ NEAR AI Cloud routes all traffic through a single TEE-attested API gateway (`clo
 4. Verifies the gateway's own TDX quote, event log, and compose binding (Tier 4 factors). A gateway MRTD that is not in the allowlist fails `gateway_tee_measurement`; teep reports this failure and does not block the request by default.
 5. Sends the request through the gateway SPKI pool with `X-Model-Pub-Key` from its cached authorization. TLS-only requests also require successful model-key binding. E2EE uses the same key for a fresh encryption session. New model backend scopes require full verification.
 
+To use [sealed v4 chat](docs/api_support.md#nearcloud-sealed-chat) for
+specific models, set `TEEP_CONFIG` to a TOML file with this section.
+
+```toml
+[providers.nearcloud]
+api_key_env = "NEARAI_API_KEY"
+e2ee = true
+near_v4_models = ["Qwen/Qwen3-VL-30B-A3B-Instruct"]
+```
+
+Use exact upstream IDs without the `nearcloud:` prefix. The list applies
+to both `serve` and `verify`. Omit it to keep v3 for all encrypted requests.
+Teep rejects an empty list, duplicates, known non-chat models, disabled
+E2EE or use on another provider. Teep checks model availability at request
+time. A selected model can use only chat completions.
+
 The gateway hint does not independently prove backend selection. See [NEAR routing and recovery limits](docs/providers/near/near_attestation.md#nearcloud-model-routing).
 
 The gateway adds 15 verification factors (Tier 4) covering gateway nonce, TDX quote, cert chain, debug mode, measurement allowlists, REPORTDATA binding, compose binding, CPU registry, and event log integrity.

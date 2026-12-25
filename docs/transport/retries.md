@@ -31,7 +31,7 @@ An HTTP error alone does not prove that the provider did not process inference.
 | Provider | Proxy path | Connection-establishment retry | Pre-inference key/session rejection retry | Other inference retries | Standalone `teep verify` probe |
 | --- | --- | --- | --- | --- | --- |
 | `neardirect` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 400 `bad_request` / `Decryption failed` on 5 endpoints) | None | Same shared loop (at most 1) |
-| `nearcloud` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 400 `Decryption failed` on chat/embeddings; HTTP 421 stale key on chat) | None | Same shared loop (at most 1) |
+| `nearcloud` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (v3 HTTP 400 `Decryption failed` on chat/embeddings, v3 or v4 HTTP 421 stale key on chat) | None | Same shared loop (at most 1) |
 | `tinfoil_v3_cloud`, `tinfoil_v3_direct` (disabled) | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 422 `urn:ietf:params:ehbp:error:key-config` without `Ehbp-Response-Nonce`) | None | Same shared loop (at most 1) |
 | `phalacloud` | Shared authorized-inference loop | At most 1 (before `GotConn`) | At most 1 (E2EE: HTTP 412 `session_not_accepted`; TLS-only removes generation without replay) | Post-response receipt `GET` polls on HTTP 404 (not an inference replay) | Same shared loop (at most 1) |
 | `chutes` (E2EE) | Report-cache relay loop | Covered by inner roundtrip loop | None (no `KeyRejection` envelope) | Inner roundtrip: up to 3 attempts on transport errors, nil response, retryable body-build errors, or HTTP 500/502/503/504; outer relay: up to 3 attempts before headers on roundtrip error, missing E2EE session, or `e2ee.ErrDecryptionFailed` | Single probe (no retry) |
@@ -214,7 +214,7 @@ successful complete verification.
 ## Recognized provider responses
 
 Responses arrive over the authorized TLS transport, including any explicit factor
-allowance. The existing NEAR decryption-rejection contract requires HTTP 400,
+allowance. The NEAR v3 decryption-rejection contract requires HTTP 400,
 media type `application/json`, and the exact message `Decryption failed`.
 Key recovery applies only when the attempt used an E2EE session. A TLS-only
 request handles the same envelope as an ordinary upstream error: it does not
@@ -223,7 +223,7 @@ invalidate authorization or retry.
 | Provider | Endpoint under `/v1/` | Required `error.type` |
 | --- | --- | --- |
 | NEAR direct | `chat/completions`, `embeddings`, `images/generations`, `rerank`, `score` | `bad_request` |
-| NEAR cloud | `chat/completions` | `invalid_request_error` |
+| NEAR cloud v3 | `chat/completions` | `invalid_request_error` |
 | NEAR cloud | `embeddings` | `provider_error` |
 | NEAR cloud | `images/generations`, `rerank`, `score` | No recognized retry contract |
 
@@ -316,6 +316,16 @@ The stale-key contract uses [cloud-api at `1c8057f3`](https://github.com/nearai/
 `retry_with_fallback_caps` rejects a missing chat key before dispatch;
 `crates/services/src/completions/mod.rs` and the API conversions produce the
 421 envelope above. Image conversions do not provide an equivalent contract.
+
+For v4 chat, cloud-api checks the pinned key before dispatch on
+[streaming](https://github.com/nearai/cloud-api/blob/b4b9b804d6f2f6a97336c12a3888b1e5e3be214d/crates/inference_providers/src/attested/nearai/mod.rs#L2736-L2740)
+and [buffered](https://github.com/nearai/cloud-api/blob/b4b9b804d6f2f6a97336c12a3888b1e5e3be214d/crates/inference_providers/src/attested/nearai/mod.rs#L3044-L3048)
+requests on deployments with backend rotation. A missing live match
+can produce [`NoPubKeyProvider`](https://github.com/nearai/cloud-api/blob/b4b9b804d6f2f6a97336c12a3888b1e5e3be214d/crates/inference_providers/src/attested/nearai/fleet.rs#L888-L939).
+The service maps it to the [stale-key message](https://github.com/nearai/cloud-api/blob/b4b9b804d6f2f6a97336c12a3888b1e5e3be214d/crates/services/src/completions/mod.rs#L1063-L1065)
+and [HTTP 421](https://github.com/nearai/cloud-api/blob/b4b9b804d6f2f6a97336c12a3888b1e5e3be214d/crates/services/src/completions/mod.rs#L1860-L1871).
+Only the exact chat 421 envelope permits a v4 key rejection retry.
+A v3 field decryption error cannot authorize a v4 retry.
 
 A provider protocol change requires new evidence and tests before changing the
 recognizer. Keep the exact accepted response and endpoint set visible here.

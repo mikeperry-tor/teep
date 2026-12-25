@@ -108,9 +108,10 @@ type Decryptor interface {
 }
 
 // EncryptResult carries the outcome of a single EncryptRequest call.
-// Exactly one of Session, Chutes, or EHBP is non-nil for E2EE requests.
+// Exactly one of Session, NearV4, Chutes, or EHBP is non-nil for E2EE requests.
 // For EHBP, BodyReader is set instead of Body (streaming encryption).
 type EncryptResult struct {
+	NearV4 *NearV4
 	// ACIForwardedHash covers the expected plaintext after session pin removal.
 	ACIForwardedHash *[32]byte
 	Body             []byte       // field-level E2EE (Venice, NearCloud)

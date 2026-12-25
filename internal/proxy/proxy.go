@@ -1507,7 +1507,7 @@ func routedEndpoints() []*endpointConfig {
 
 // e2eeCoverage splits the endpoints that prov serves into those its E2EE
 // covers and those it does not. Both are nil when E2EE is off.
-func e2eeCoverage(prov *provider.Provider) (covered, notCovered []string) {
+func e2eeCoverage(prov *provider.Provider, model string) (covered, notCovered []string) {
 	if !prov.E2EE {
 		return nil, nil
 	}
@@ -1516,7 +1516,7 @@ func e2eeCoverage(prov *provider.Provider) (covered, notCovered []string) {
 		if path == "" {
 			continue
 		}
-		if endpointCovered(prov, ep) {
+		if endpointCovered(prov, ep, model) {
 			covered = append(covered, path)
 		} else {
 			notCovered = append(notCovered, path)
@@ -1528,7 +1528,10 @@ func e2eeCoverage(prov *provider.Provider) (covered, notCovered []string) {
 // endpointCovered reports whether prov sends ep: E2EE is off, or its
 // encryptor covers the endpoint. With E2EE on, a provider without an
 // encryptor covers no endpoint.
-func endpointCovered(prov *provider.Provider, ep *endpointConfig) bool {
+func endpointCovered(prov *provider.Provider, ep *endpointConfig, model string) bool {
+	if prov.UsesNearV4(model) {
+		return ep.endpointType == e2ee.EndpointChat
+	}
 	if !prov.E2EE {
 		return true
 	}
@@ -1554,7 +1557,7 @@ func notCoveredMessage(prov *provider.Provider, path string) string {
 // the provider's E2EE does not cover while E2EE is enabled, and reports
 // whether it did. The request is not sent. The log holds no request content.
 func (s *Server) refuseUncoveredEndpoint(ctx context.Context, w http.ResponseWriter, path string, ep *endpointConfig, prov *provider.Provider, upstreamModel string) bool {
-	if endpointCovered(prov, ep) {
+	if endpointCovered(prov, ep, upstreamModel) {
 		return false
 	}
 	s.stats.notCovered.add(prov.Name)
@@ -1562,8 +1565,12 @@ func (s *Server) refuseUncoveredEndpoint(ctx context.Context, w http.ResponseWri
 		errors.New("E2EE enabled, endpoint not covered by the provider's E2EE, not sent"))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
+	message := notCoveredMessage(prov, path)
+	if prov.UsesNearV4(upstreamModel) {
+		message = "NEAR v4 only supports chat completions. Teep did not send this request."
+	}
 	if err := json.NewEncoder(w).Encode(notCoveredError{Error: notCoveredDetail{
-		Message:  notCoveredMessage(prov, path),
+		Message:  message,
 		Type:     "e2ee_not_covered",
 		Provider: prov.Name,
 		Endpoint: path,
@@ -2829,6 +2836,7 @@ func (e *httpError) Unwrap() error { return e.err }
 // upstreamResult holds the outcome of doUpstreamRoundtrip. Always returned
 // (even on error) so callers can extract partial timing for metrics.
 type upstreamResult struct {
+	NearV4  *e2ee.NearV4
 	Request *http.Request
 	Resp    *http.Response
 	Session e2ee.Decryptor
@@ -3284,9 +3292,9 @@ func (s *Server) fetchModels() []json.RawMessage {
 				slog.WarnContext(ctx, "model listing failed", "provider", prov.Name, "err", err)
 				return
 			}
-			teep := modelTeepMember(prov)
+
 			for _, raw := range models {
-				annotated, err := annotateModel(name, teep, raw)
+				annotated, err := annotateModel(prov, raw)
 				if err != nil {
 					slog.WarnContext(ctx, "model entry rewrite failed", "provider", name, "err", err)
 					continue
@@ -3335,9 +3343,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 
 // teepModelInfo is the "teep" member of each /v1/models entry: whether E2EE
 // is enabled for the entry's provider, and the endpoints that its E2EE covers
-// and does not cover, from the same declarations as the dashboard. Both
+// and does not cover, including model selections. Both
 // lists are empty when E2EE is off, because then teep refuses no endpoint for
-// coverage. The coverage is the provider's: it does not state that each
+// coverage. The lists do not state that each
 // listed model serves every covered endpoint.
 type teepModelInfo struct {
 	E2EEEnabled      bool     `json:"e2ee_enabled"`
@@ -3346,8 +3354,8 @@ type teepModelInfo struct {
 }
 
 // modelTeepMember returns the encoded "teep" member for prov's models.
-func modelTeepMember(prov *provider.Provider) json.RawMessage {
-	covered, notCovered := e2eeCoverage(prov)
+func modelTeepMember(prov *provider.Provider, model string) json.RawMessage {
+	covered, notCovered := e2eeCoverage(prov, model)
 	// Empty, not nil, slices: the lists encode as [] and never as null.
 	info := teepModelInfo{E2EEEnabled: prov.E2EE, E2EECovers: []string{}, E2EEDoesNotCover: []string{}}
 	info.E2EECovers = append(info.E2EECovers, covered...)
@@ -3360,11 +3368,11 @@ func modelTeepMember(prov *provider.Provider) json.RawMessage {
 }
 
 // annotateModel rewrites the "id" field of a JSON model object to
-// "providerName:originalID" and sets its "teep" member to teep, replacing any
+// "providerName:originalID" and sets its "teep" member, replacing any
 // "teep" member from the upstream, so only teep states the coverage. It
 // preserves all other fields. Returns an error if the object cannot be parsed
 // or the "id" field is missing or not a string.
-func annotateModel(providerName string, teep, raw json.RawMessage) (json.RawMessage, error) {
+func annotateModel(prov *provider.Provider, raw json.RawMessage) (json.RawMessage, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
@@ -3377,12 +3385,12 @@ func annotateModel(providerName string, teep, raw json.RawMessage) (json.RawMess
 	if err := json.Unmarshal(idRaw, &id); err != nil {
 		return nil, fmt.Errorf("model 'id' is not a string: %w", err)
 	}
-	prefixed, err := json.Marshal(providerName + ":" + id)
+	prefixed, err := json.Marshal(prov.Name + ":" + id)
 	if err != nil {
 		return nil, err
 	}
 	obj["id"] = prefixed
-	obj["teep"] = teep
+	obj["teep"] = modelTeepMember(prov, id)
 	return json.Marshal(obj)
 }
 

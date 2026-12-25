@@ -31,6 +31,7 @@ func (r *ACISuiteRequirement) Check(report *attestation.VerificationReport) erro
 // InferenceInput contains request data and the key from an acquired authorization.
 // Callers must authenticate the key before preparing an attempt.
 type InferenceInput struct {
+	Model         string
 	Body          []byte
 	SigningKey    string                    // Non-NEAR protocol key.
 	BackendFormat attestation.BackendFormat // Format of the attestation that authorized SigningKey.
@@ -56,6 +57,9 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 	if route.Authority() == "" {
 		return nil, e2ee.EncryptResult{}, errors.New("inference requires a resolved route")
 	}
+	if prov.NearV4Selected != nil && (input.Model == "" || !prov.E2EE || route.Authority() != prov.StaticRoute.Authority()) {
+		return nil, e2ee.EncryptResult{}, errors.New("invalid NEAR v4 selection context")
+	}
 	if prov.ACISessions {
 		// Check the original bytes before pin insertion can change JSON strings.
 		if prov.E2EE && input.ACIV21Key != "" {
@@ -80,7 +84,14 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 			return nil, e2ee.EncryptResult{}, errors.New("inference requires an encryptor")
 		}
 		var err error
-		encrypted, err = encryptInference(prov, input)
+		if prov.UsesNearV4(input.Model) {
+			if input.Endpoint != e2ee.EndpointChat || !prov.RoutesByModelKey || prov.AuthorizationKey != AuthorizationKeyNearModel || !prov.UsesTLSBinding {
+				return nil, e2ee.EncryptResult{}, e2ee.ErrEndpointNotCovered
+			}
+			encrypted, err = e2ee.SealNearChat(input.Body, input.ModelKey, input.Path, input.Model, input.Stream)
+		} else {
+			encrypted, err = encryptInference(prov, input)
+		}
 		if err != nil {
 			return nil, e2ee.EncryptResult{}, err
 		}
@@ -97,6 +108,7 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 	}
 	req, err := prepareInferenceRequest(ctx, prov, route, input, &encrypted)
 	if err != nil {
+		encrypted.NearV4.Zero()
 		e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 		return nil, e2ee.EncryptResult{}, err
 	}
@@ -120,6 +132,12 @@ func prepareInferenceRequest(ctx context.Context, prov *Provider, route Resolved
 	if err := PrepareInferenceHeaders(req, prov, encrypted.Session, encrypted.Chutes, input.Stream, input.Path, authenticated); err != nil {
 		return nil, err
 	}
+	if v := encrypted.NearV4; v != nil {
+		req.Header.Set("X-Encryption-Version", "4")
+		req.Header.Set("X-Client-Pub-Key", v.ReplyKey())
+		req.Header.Set("X-Signing-Algo", "ed25519")
+		req.Header.Set("X-No-Aliasing", "true")
+	}
 	return req, nil
 }
 
@@ -132,7 +150,7 @@ func ReceiptRequestHash(encrypted *e2ee.EncryptResult) *[32]byte {
 	if s, ok := encrypted.Session.(*e2ee.ACIv2Session); ok {
 		return s.RestoredRequestHash()
 	}
-	if encrypted.Session != nil || encrypted.Chutes != nil || encrypted.EHBP != nil || encrypted.BodyReader != nil {
+	if encrypted.NearV4 != nil || encrypted.Session != nil || encrypted.Chutes != nil || encrypted.EHBP != nil || encrypted.BodyReader != nil {
 		return nil
 	}
 	sum := sha256.Sum256(encrypted.Body)

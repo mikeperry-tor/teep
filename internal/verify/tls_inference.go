@@ -259,7 +259,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	if err != nil {
 		return nil, false, err
 	}
-	input := &provider.InferenceInput{Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ModelKey: modelKey, Path: prov.ChatPath, ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat}
+	input := &provider.InferenceInput{Model: opts.ModelName, Body: body, SigningKey: raw.SigningKey, BackendFormat: raw.BackendFormat, ModelKey: modelKey, Path: prov.ChatPath, ContentType: "application/json", Stream: true, Endpoint: e2ee.EndpointChat}
 	if prov.ACISessions {
 		if report == nil {
 			return nil, false, errors.New("missing canonical ACI authorization")
@@ -278,6 +278,7 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 	if err != nil {
 		return nil, false, err
 	}
+	defer encrypted.NearV4.Zero()
 	defer e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 	if opts.capture != nil {
 		// The recording wraps the selected transport without changing TLS checks.
@@ -308,6 +309,13 @@ func testStandaloneInference(ctx context.Context, opts *Options, route provider.
 			return nil, false, err
 		}
 		return &standaloneProbe{tlsInference: &attestation.TLSInferenceResult{Attempted: true, Detail: "TLS-only streaming chat probe succeeded; no E2EE test performed"}}, false, nil
+	}
+	if v := encrypted.NearV4; v != nil {
+		check := &attestation.E2EETestResult{Attempted: true, Err: v.VerifyStream(resp.Body)}
+		if check.Err == nil {
+			check.Detail = "NEAR v4 verified the sealed chat stream"
+		}
+		return &standaloneProbe{e2ee: check}, false, nil
 	}
 	if encrypted.EHBP != nil {
 		return &standaloneProbe{e2ee: verifyEHBPStreamResponse(resp, encrypted.EHBP)}, false, nil
@@ -369,7 +377,7 @@ func standaloneKeyRejection(resp *http.Response, opts *Options, encrypted bool) 
 	if !encrypted && (!opts.prov.RoutesByModelKey || resp.StatusCode != http.StatusMisdirectedRequest) {
 		return false, nil
 	}
-	return provider.KeyRejection(resp, opts.prov, opts.prov.ChatPath)
+	return provider.InferenceRejection(resp, opts.prov, opts.prov.ChatPath, opts.ModelName)
 }
 
 // Captured inference success cannot authorize a key that current verification rejects.

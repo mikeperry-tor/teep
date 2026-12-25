@@ -37,7 +37,7 @@ These are the OpenAI-style endpoints that clients use for inference:
 
 `/v1/models` is a proxy-aggregated endpoint that returns the combined model list from all configured providers. Each model's `id` field is rewritten to `provider:upstreamID` (e.g. `venice:e2ee-glm-5-3-flash`, `neardirect:Qwen/Qwen3-VL-30B-A3B-Instruct`) so clients can route requests to the correct provider. NanoGPT lists only its TEE models, whose IDs start with `TEE/`; its other models serve no attestation. It is not included in the per-provider matrices below because it is handled entirely by the proxy, does not forward requests to individual providers, and is not E2EE-encrypted (GET request, no sensitive data).
 
-Teep adds a `teep` member to each model and replaces any `teep` member that the provider sends. It holds the E2EE setting of the model's provider in the running config (`e2ee_enabled`), and the endpoints that the provider's E2EE covers and does not cover (`e2ee_covers`, `e2ee_does_not_cover`). These are the same lists that the dashboard shows. The coverage is the provider's: it does not state that each model serves every covered endpoint. With E2EE enabled, teep refuses an endpoint in `e2ee_does_not_cover` (see [Why teep refused my request](#why-teep-refused-my-request)). With E2EE off, both lists are empty, because teep then refuses no endpoint for E2EE coverage. Teep sends no request to the provider to build the member. For NearDirect with E2EE enabled:
+Teep adds a `teep` member to each model and replaces any `teep` member that the provider sends. It holds the E2EE setting of the model's provider in the running config (`e2ee_enabled`), and the endpoints that the provider's E2EE covers and does not cover (`e2ee_covers`, `e2ee_does_not_cover`). The dashboard shows the provider defaults. The model list applies [sealed chat selections](#nearcloud-sealed-chat) to each entry. Coverage does not establish which endpoints a model serves. With E2EE enabled, teep refuses an endpoint in `e2ee_does_not_cover` (see [Why teep refused my request](#why-teep-refused-my-request)). With E2EE off, both lists are empty, because teep then refuses no endpoint for E2EE coverage. Teep sends no request to the provider to build the member. For NearDirect with E2EE enabled:
 
 ```json
 {"id": "neardirect:z-ai/glm-5.3-flash", "object": "model", "...": "...",
@@ -106,10 +106,10 @@ before releasing that event. A buffered response fails as a whole.
 ACI v2 uses the same response rule, including on finish events.
 ACI v2.1 authenticates the index and requires it to stay constant.
 Teep counts choices before decoding individual entries. An invalid
-entry cannot hide an extra choice and prevent invalidation.
+entry cannot hide an extra choice. In sealed v4 chat an invalid choice inside an authenticated reply is a schema failure.
 This restriction does not apply to text completions or image generation.
 
-The relay and the standalone probe check the same event before
+For field encryption, the relay and the standalone probe check the same event before
 delivery or confirmation. Teep requires exact names for protected
 fields, including nested tool arguments and NEAR log probability
 tokens and bytes. An independent metadata error cannot excuse a
@@ -180,7 +180,7 @@ These diagnostics and repairs are request-normalization behavior. They do not we
 
 ## Endpoint Support Matrix
 
-This matrix applies to OpenAI-compatible inference endpoints.
+These matrices show default coverage. [NearCloud sealed chat](#nearcloud-sealed-chat) restricts selected models to chat completions.
 
 | Endpoint | NearDirect | NearCloud | Chutes | Venice | Phala Cloud | NanoGPT | Tinfoil Cloud | Tinfoil Direct |
 |---|---|---|---|---|---|---|---|---|
@@ -236,8 +236,9 @@ Teep sends nothing and answers HTTP 403 with an error of type
   "message": "teep did not send this request. E2EE is enabled for provider <name>, and its end-to-end encryption does not cover /v1/audio/transcriptions. ..."}}
 ```
 
-Nothing is wrong with teep or with the provider: you asked for end-to-end
-encryption, and this endpoint cannot be encrypted end to end. To send it
+For a [sealed chat](#nearcloud-sealed-chat) model, remove its v4
+selection first. Omit `near_v4_models` if the list becomes empty.
+The v3 defaults may cover the endpoint. To send it
 without E2EE, set `e2ee = false` for the provider in your teep config. If the
 provider's policy enforces `e2ee_usable`, also add `e2ee_usable` to its
 `allow_fail` list. The request then uses TLS, which attestation binds only for
@@ -248,11 +249,11 @@ endpoints that its E2EE covers and does not.
 
 ## Provider Details
 
-**Teep E2EE Headers:** Teep sets `X-Encryption-Version: 3` and `X-Encrypt-All-Fields: true` on all E2EE-enabled requests to NearDirect and NearCloud. These enable full-field encryption of all sensitive request and response fields. The encryption coverage documented below reflects teep's behavior with these headers.
+**Teep E2EE Headers:** Teep sets `X-Encryption-Version: 3` and `X-Encrypt-All-Fields: true` by default for NearDirect and NearCloud E2EE. These enable full-field encryption of all sensitive request and response fields. The encryption coverage documented below reflects teep's behavior with these headers.
 
 ### NearAI Shared E2EE Behavior
 
-NearDirect and NearCloud both use the NearAI field-encryption protocol: Ed25519/X25519 ECDH + XChaCha20-Poly1305 with `X-Encrypt-All-Fields: true` on supported endpoints. In both providers, teep encrypts the sensitive fields listed below and leaves structural or numeric metadata plaintext.
+By default NearDirect and NearCloud use the NearAI field-encryption protocol with Ed25519/X25519 ECDH + XChaCha20-Poly1305 with `X-Encrypt-All-Fields: true` on supported endpoints. In both providers, teep encrypts the sensitive fields listed below and leaves structural or numeric metadata plaintext.
 
 **Reply-key binding (E2EE version 3):** The model backend encrypts each response field to the client public key in `X-Client-Pub-Key`. Version 3 binds that key to the request:
 
@@ -263,11 +264,11 @@ NearDirect and NearCloud both use the NearAI field-encryption protocol: Ed25519/
 - A provider that refuses version 3 makes the request fail with its upstream error. Teep does not send the request again with an older version.
 - Response fields carry no associated data, and teep does not check the per-response signature of the backend.
 
-Version 3 leaves two limits, which version 4 of the NEAR protocol closes. Teep does not use version 4.
+Version 3 has two limits. [NearCloud sealed chat](#nearcloud-sealed-chat) uses v4 to address them.
 
 - **Forged responses:** the backend encrypts each response field to the key in `X-Client-Pub-Key` only, without a key of its own ([`encrypt_string` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/src/encryption.rs#L712-L748)). The NearCloud gateway, or another party that sees that header, can therefore replace a response field with its own text encrypted to teep's key, and teep accepts it.
 - **Replay:** a party that has a copy of the encrypted request can send it again with the same key. The backend runs the request again and encrypts the response to teep's key, so that party cannot read it.
-- **Version 4:** it encrypts the whole request with a time stamp and a nonce, and the backend refuses a repeated nonce. It derives the response key from the key exchange of the request, so only the client and the model backend can make a response that decrypts ([`docs/e2ee.md` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/docs/e2ee.md)).
+- **Version 4:** it encrypts the whole request with a time stamp and a nonce, and the reference backend checks for repeated nonces. Teep cannot establish fleet-wide replay protection. It derives the response key from the key exchange of the request, so forging a reply requires the shared secret ([`docs/e2ee.md` in inference-proxy `71ab6d13`](https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/docs/e2ee.md)).
 
 **Known plaintext request fields (NearDirect and NearCloud):**
 
@@ -418,7 +419,7 @@ log probability fields against the provider's encryption policy.
 
 **Upstream:** Two-layer TEE architecture. Gateway TEE at `cloud-api.near.ai` routes requests to per-model inference-proxy instances.
 
-**E2EE protocol:** Same as NearDirect — Ed25519/X25519 ECDH + XChaCha20-Poly1305 (field-level encryption).
+**E2EE protocol.** NearCloud uses v3 field encryption by default. Models selected for [sealed chat](#nearcloud-sealed-chat) can use only the chat row below.
 
 **Connection model:** Attestation-bound pooled HTTP/2 to the gateway TEE at `cloud-api.near.ai`. The `tls_key_binding` factor and inference transport use the authenticated gateway TLS fingerprint. The model backend fingerprint remains a separately authenticated evidence field; it never selects the gateway transport pin. The same atomic authorization and connection constraints as NearDirect apply. Each encrypted request uses a fresh E2EE session with the currently attested model key.
 
@@ -434,7 +435,7 @@ log probability fields against the provider's encryption policy.
 | Reranking | `/v1/rerank` | Yes | Gateway forwards E2EE headers to model TEE |
 | Score | `/v1/score` | Request only | Request fields (`text_1`, `text_2`) encrypted; response `data[].score` currently plaintext (known upstream NearAI limitation) |
 
-NearCloud keeps the same NearAI field-encryption behavior as NearDirect for the supported endpoints, but its TLS binding is to the gateway only rather than to the underlying per-model inference machine. Audio is not supported because the multipart request body cannot use the current field-encryption protocol. Gateway TLS pinning alone does not protect the multipart body through to the model backend.
+By default NearCloud keeps the same NearAI field-encryption behavior as NearDirect for the supported endpoints, but its TLS binding is to the gateway only rather than to the underlying per-model inference machine. Audio is not supported because the multipart request body cannot use the current field-encryption protocol. Gateway TLS pinning alone does not protect the multipart body through to the model backend.
 
 Every supported NearCloud request sends the authenticated model key as
 `X-Model-Pub-Key`, including TLS-only requests. Gateway configuration and
@@ -446,6 +447,36 @@ key-retirement recovery is unsupported. See [NEAR routing and limitations](provi
 **E2EE field coverage:** Matches the shared NearAI tables above; score response `data[].score` is currently plaintext due to a known upstream NearAI limitation.
 
 ---
+
+#### NearCloud sealed chat
+
+Use [`near_v4_models`](../README_ADVANCED.md#near-ai-cloud-gateway-tls-pinning)
+to select Ed25519 v4 at `/v1/chat/completions`. A selected model cannot
+use another endpoint. For other configured NearCloud endpoints teep
+returns HTTP 403 before attestation. Unrouted paths still fail the route check. No error changes the encryption version.
+
+[Request preparation](../internal/e2ee/near_v4.go) encrypts the normalized
+JSON, including tool definitions and arguments, with X25519 and
+XChaCha20-Poly1305. The gateway sees the model, stream flag, ciphertext,
+routing headers, sizes and timing. Teep sends `X-Encryption-Version: 4`,
+`X-No-Aliasing: true`, the signing algorithm and the client and model
+public keys. It binds the reply key, path, model and stream flag to the
+request. The encrypted frame contains a timestamp and a fresh nonce.
+
+The [response reader](../internal/e2ee/near_v4_response.go) authenticates
+a buffered response or each stream event with a key derived from the
+request secret, nonce, reply key and response salt. It discards outer
+metadata, which can include IDs, model, usage, service tier and time.
+It checks supplied IDs against the encrypted reply. It checks stream
+order and salt, requires a sealed end with the correct event count and
+withholds `[DONE]` through the final EOF check. An abort fails the stream.
+An incomplete stream can expose earlier authenticated events to the
+client. It cannot confirm E2EE success.
+
+The [gateway limitations](attestation_gaps/near_gateway_integrity.md)
+still apply. Anyone who acquires the static model private key can derive
+the response key from recorded traffic. Teep cannot verify the final
+engine input or infer that a particular replica served the request.
 
 ### Chutes
 
@@ -666,7 +697,7 @@ The gateway encrypts each response field to the supplied public key with a fresh
 
 ## E2EE Protocol Comparison
 
-| Property | NearDirect / NearCloud | Venice | Chutes | Tinfoil |
+| Property | NearDirect / NearCloud (v3) | Venice | Chutes | Tinfoil |
 |---|---|---|---|---|
 | Encryption scope | Per-field (requests; most responses) | Per-field (`messages[].content` only) | Full-body | Full-body |
 | Key exchange | ECDH (Ed25519→X25519) | ECDH (secp256k1) | ML-KEM-768 (post-quantum) | HPKE X25519 (RFC 9180) |

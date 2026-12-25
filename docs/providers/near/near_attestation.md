@@ -505,7 +505,12 @@ remain enforced operational outcomes, outside `allow_fail`. Successful TLS-only
 chat does not establish E2EE success or independently prove gateway backend-key
 selection. Offline, missing-credential, and replay conditions do not start a live probe.
 
-NEAR captures record the effective origin and E2EE boolean even when
+For [NearCloud sealed chat](../../api_support.md#nearcloud-sealed-chat),
+`verify` sends a streaming v4 probe. Teep refuses capture and replay for
+selected models because a manifest records no encryption version. A
+recorded v3 result cannot satisfy a v4 probe.
+
+Other NEAR captures record the effective origin and E2EE boolean even when
 inference is skipped. For NearDirect, the origin is its normalized configured origin. For NearCloud,
 it is the fixed `https://cloud-api.near.ai` gateway; `base_url` does not select
 attestation, inference, or capture routing. Replay rejects a change to the

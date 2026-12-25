@@ -109,13 +109,14 @@ func ProviderDefaultAllowFail() map[string][]string {
 // Either APIKey or APIKeyEnv must be set; APIKeyEnv takes precedence if both
 // are present. The resolved key is exposed via the Provider struct, not here.
 type ProviderConfig struct {
-	Routes    []VeniceRoute `toml:"routes,omitempty"`
-	APIKey    string        `toml:"api_key,omitempty"`
-	APIKeyEnv string        `toml:"api_key_env,omitempty"`
-	BaseURL   string        `toml:"base_url,omitempty"`
-	E2EE      *bool         `toml:"e2ee,omitempty"`
-	AllowFail []string      `toml:"allow_fail"`
-	Policy    PolicyConfig  `toml:"policy,omitempty"`
+	NearV4Models []string      `toml:"near_v4_models,omitempty"`
+	Routes       []VeniceRoute `toml:"routes,omitempty"`
+	APIKey       string        `toml:"api_key,omitempty"`
+	APIKeyEnv    string        `toml:"api_key_env,omitempty"`
+	BaseURL      string        `toml:"base_url,omitempty"`
+	E2EE         *bool         `toml:"e2ee,omitempty"`
+	AllowFail    []string      `toml:"allow_fail"`
+	Policy       PolicyConfig  `toml:"policy,omitempty"`
 }
 
 // PolicyConfig holds the optional [policy] section from the TOML file.
@@ -162,11 +163,12 @@ type tomlFile struct {
 // Provider is a fully resolved provider configuration, ready for use by the
 // proxy and attestation verifier. Attester and Preparer are populated in Phase 4.
 type Provider struct {
-	Routes  []VeniceRoute
-	Name    string
-	BaseURL string
-	APIKey  string
-	E2EE    bool
+	NearV4Models []string
+	Routes       []VeniceRoute
+	Name         string
+	BaseURL      string
+	APIKey       string
+	E2EE         bool
 }
 
 // Config is the fully resolved runtime configuration for the teep proxy.
@@ -448,6 +450,15 @@ func (f *tomlFile) applySettings(cfg *Config, meta *toml.MetaData) error {
 			return fmt.Errorf("providers.%s.base_url must not be empty; remove the key to use the default, or set a URL", name)
 		}
 
+		if pc.NearV4Models != nil {
+			cp := Provider{Name: name, NearV4Models: pc.NearV4Models, E2EE: knownProviderDefaults[name].e2ee}
+			if pc.E2EE != nil {
+				cp.E2EE = *pc.E2EE
+			}
+			if _, err := cp.NearV4Selection(); err != nil {
+				return err
+			}
+		}
 		if knownProviderDefaults[name].veniceRoutes {
 			origin := pc.BaseURL
 			if origin == "" {
@@ -761,11 +772,12 @@ func resolveProvider(name string, pc *ProviderConfig) *Provider {
 	}
 
 	return &Provider{
-		Routes:  pc.Routes,
-		Name:    name,
-		BaseURL: baseURL,
-		APIKey:  apiKey,
-		E2EE:    e2ee,
+		Routes:       pc.Routes,
+		NearV4Models: pc.NearV4Models,
+		Name:         name,
+		BaseURL:      baseURL,
+		APIKey:       apiKey,
+		E2EE:         e2ee,
 	}
 }
 
@@ -775,11 +787,12 @@ var knownProviderDefaults = map[string]struct {
 	baseURL      string
 	keyEnvVar    string
 	veniceRoutes bool
+	nearV4       bool
 	e2ee         bool
 }{
 	"venice":     {baseURL: "https://api.venice.ai", keyEnvVar: "VENICE_API_KEY", e2ee: true, veniceRoutes: true},
 	"neardirect": {baseURL: "https://completions.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
-	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true},
+	"nearcloud":  {baseURL: "https://cloud-api.near.ai", keyEnvVar: "NEARAI_API_KEY", e2ee: true, nearV4: true},
 	// NanoGPT does not forward E2EE v2 (observed 2026-10-30), and E2EE v2
 	// cannot encrypt to a dstack-format model, so E2EE on would serve no
 	// NanoGPT model. Without E2EE the request goes in plaintext over TLS to
@@ -974,4 +987,20 @@ func (t *RetryTransport) CloseIdleConnections() {
 	if closer, ok := t.Base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
+}
+
+// NearV4Selection validates and copies the exact upstream chat IDs.
+func (p *Provider) NearV4Selection() (func(string) bool, error) {
+	if !knownProviderDefaults[p.Name].nearV4 || !p.E2EE || len(p.NearV4Models) == 0 {
+		return nil, errors.New("near_v4_models requires encrypted NEAR Cloud and at least one chat model")
+	}
+	models := make(map[string]bool, len(p.NearV4Models))
+	for _, model := range p.NearV4Models {
+		_, nonchat := nearroute.UnprobedKind(model)
+		if nonchat || nearroute.ValidateModel(model) != nil || strings.TrimSpace(model) != model || strings.ContainsAny(model, ":*") || models[model] {
+			return nil, errors.New("near_v4_models requires distinct upstream chat model IDs")
+		}
+		models[model] = true
+	}
+	return func(model string) bool { return models[model] }, nil
 }

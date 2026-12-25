@@ -229,9 +229,9 @@ func (s *Server) authorizedAttempt(ctx context.Context, input *authorizedRequest
 	result.outcome.summary = append(result.outcome.summary, slog.Int("upstream_status_code", ur.Resp.StatusCode))
 	if tlsct.IsRedirectStatus(ur.Resp.StatusCode) {
 		err = errors.New("upstream returned an unexpected redirect")
-	} else if ur.Session != nil || ur.EHBP != nil || input.provider.ACISessions || (input.provider.RoutesByModelKey && input.path == "/v1/chat/completions" && ur.Resp.StatusCode == http.StatusMisdirectedRequest) {
+	} else if ur.NearV4 != nil || ur.Session != nil || ur.EHBP != nil || input.provider.ACISessions || (input.provider.RoutesByModelKey && input.path == "/v1/chat/completions" && ur.Resp.StatusCode == http.StatusMisdirectedRequest) {
 		var rejected bool
-		rejected, err = provider.KeyRejection(ur.Resp, input.provider, input.path)
+		rejected, err = provider.InferenceRejection(ur.Resp, input.provider, input.path, input.key.Model())
 		if rejected {
 			reason := "model_key_rejected"
 			if input.provider.ACISessions {
@@ -330,19 +330,22 @@ func (s *Server) authorizedClient(prov *provider.Provider, value *authorization)
 
 func (s *Server) prepareAuthorizedRequest(ctx context.Context, input *authorizedRequest, value *authorization) (*upstreamResult, error) {
 	req, encrypted, err := provider.PrepareInference(ctx, input.provider, input.route, &provider.InferenceInput{
-		Body: input.body, SigningKey: value.signingKey, BackendFormat: value.report.BackendFormat, ACIV2Permitted: value.report.ACIV2Permitted,
+		Model: input.key.Model(), Body: input.body, SigningKey: value.signingKey, BackendFormat: value.report.BackendFormat, ACIV2Permitted: value.report.ACIV2Permitted,
 		ACIV21Key: value.report.ACIV21Key, ACIV21KeyID: value.report.ACIV21KeyID, ACISessionIDs: value.report.ACISessionIDs, ModelKey: value.modelKey, Path: input.path, ContentType: input.contentType, Stream: input.stream, Endpoint: input.endpoint,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &upstreamResult{Request: req, Session: encrypted.Session, Meta: encrypted.Chutes, EHBP: encrypted.EHBP, RequestHash: provider.ReceiptRequestHash(&encrypted), ForwardedHash: encrypted.ACIForwardedHash}, nil
+	return &upstreamResult{Request: req, NearV4: encrypted.NearV4, Session: encrypted.Session, Meta: encrypted.Chutes, EHBP: encrypted.EHBP, RequestHash: provider.ReceiptRequestHash(&encrypted), ForwardedHash: encrypted.ACIForwardedHash}, nil
 }
 
 // confirmE2EE records a successful E2EE round trip in the report and the
 // authorization generation that the request used.
-func (s *Server) confirmE2EE(input *authorizedRequest, value *authorization) {
-	const detail = "E2EE roundtrip succeeded via proxy"
+func (s *Server) confirmE2EE(input *authorizedRequest, value *authorization, ur *upstreamResult) {
+	detail := "E2EE roundtrip succeeded via proxy"
+	if ur.NearV4 != nil {
+		detail = "NEAR v4 verified the sealed chat response"
+	}
 	s.authorizedStats(input).exchange.record(attestation.FactorE2EEUsable, true, false)
 	value.report.MarkE2EEUsable(detail)
 	s.authorizations.promote(input.key, value.generation, detail)
@@ -352,6 +355,7 @@ func cleanupAuthorized(ur *upstreamResult) {
 	if ur.Resp != nil {
 		ur.Resp.Body.Close()
 	}
+	ur.NearV4.Zero()
 	e2ee.ZeroSessions(ur.Session, ur.Meta, ur.EHBP)
 	if ur.Cancel != nil {
 		ur.Cancel()
@@ -406,14 +410,14 @@ func (s *Server) inferAuthorized(ctx context.Context, w http.ResponseWriter, inp
 		// response: a field encrypted to this request's key, read over
 		// the attested TLS connection.
 		if input.provider.E2EE && callerCanceledOnly(ctx, err) && decryptedFields(result.upstream.Session) > 0 {
-			s.confirmE2EE(input, value)
+			s.confirmE2EE(input, value, result.upstream)
 		}
 		return out, err
 	}
 	s.authorizedStats(input).compatibilityResponse(ctx, s.log(), value.report)
 	out.e2eeConfirmed = input.provider.E2EE && e2eeConfirmed(result.upstream.Session, input.endpoint)
 	if out.e2eeConfirmed {
-		s.confirmE2EE(input, value)
+		s.confirmE2EE(input, value, result.upstream)
 	}
 	out.status = "ok"
 	out.summary = append(out.summary, authorizationIdentityDiagnostics(value)...)
@@ -522,7 +526,12 @@ func (s *Server) relayAuthorized(clientCtx, ctx context.Context, w http.Response
 		held = &heldResponse{header: w.Header()}
 		target = held
 	}
-	streamStats, err := relayResponse(ctx, target, body, ur.Session, ur.Meta, input.stream, input.endpoint)
+	var streamStats e2ee.StreamStats
+	if ur.NearV4 != nil {
+		streamStats, err = ur.NearV4.Relay(ctx, target, body)
+	} else {
+		streamStats, err = relayResponse(ctx, target, body, ur.Session, ur.Meta, input.stream, input.endpoint)
+	}
 	// Check any delivered stream with its original receipt pins after
 	// recording a decryption failure and its cooldown.
 	finishRelay(target, err, func() {

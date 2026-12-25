@@ -215,7 +215,7 @@ func (s *Server) buildDashboardData() dashboardData {
 		if p.E2EE {
 			e2eeStatus = "enabled"
 		}
-		covered, notCovered := e2eeCoverage(p)
+		covered, notCovered := e2eeCoverage(p, "")
 		providers[name] = dashboardProvider{
 			Upstream:          p.BaseURL,
 			E2EE:              e2eeStatus,

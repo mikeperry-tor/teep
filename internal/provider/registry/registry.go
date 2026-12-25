@@ -56,6 +56,13 @@ func New(
 		MeasurementPolicy:        policy,
 		GatewayMeasurementPolicy: gatewayPolicy,
 	}
+	if cp.NearV4Models != nil {
+		selected, err := cp.NearV4Selection()
+		if err != nil {
+			return nil, err
+		}
+		p.NearV4Selected = selected
+	}
 	switch cp.Name {
 	case "venice":
 		p.Inapplicable = attestation.DefaultInapplicableFactors()

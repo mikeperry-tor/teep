@@ -206,3 +206,24 @@ func TestRejectionRequiresOneContentType(t *testing.T) {
 		})
 	}
 }
+
+func TestNearV4Rejection(t *testing.T) {
+	p := keyRejectionProvider("nearcloud")
+	p.NearV4Selected = func(m string) bool { return m == "sealed" }
+	for _, tc := range []struct {
+		model  string
+		status int
+		body   string
+		want   bool
+	}{
+		{"sealed", 400, `{"error":{"type":"invalid_request_error","message":"Decryption failed"}}`, false},
+		{"ordinary", 400, `{"error":{"type":"invalid_request_error","message":"Decryption failed"}}`, true},
+		{"sealed", 421, `{"error":{"type":"provider_error","message":"` + nearStaleKeyMessage + `"}}`, true},
+	} {
+		resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		got, err := InferenceRejection(resp, p, "/v1/chat/completions", tc.model)
+		if err != nil || got != tc.want {
+			t.Errorf("status %d: %v %v", tc.status, got, err)
+		}
+	}
+}
