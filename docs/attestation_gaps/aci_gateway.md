@@ -173,6 +173,25 @@ advertised digest. A passing `gateway_tee_reportdata_binding` and
 authorizes encryption to the advertised X25519 key. See
 [X25519 custody](dstack_kms_key_custody.md#aci-x25519-custody).
 
+On 25 December 2026 at 18:08 UTC, [three public responses](../../internal/provider/aci/testdata/statement_comparison/)
+advertised the same keyset. The collector sent separate random nonces
+to `/v1/aci/attestation` on `tee.redpill.ai` and `inference.phala.com`
+and to `/api/v1/tee/attestation` on `api.venice.ai` for
+`e2ee-qwen-2-5-7b-p`. No request carried credentials. The extracts keep
+the quote, keyset, digest, nonce, authority and observation time.
+
+The [offline comparison](../../internal/provider/aci/statement_comparison_test.go)
+checks quote signatures and certificate chains at capture time and
+recomputes each keyset digest. Only the first two quotes bind the digest
+and client nonce. Only the Venice quote matches the address and nonce
+layout. The samples include `ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm`
+alongside v2.1. [Canonical suite selection](../../internal/provider/aci/canonical.go)
+validates the [OHTTP configurations](../providers/phalacloud/phalacloud_support.md#tls-and-e2ee)
+and requires v2.1 for this combination. The extracts cannot verify revocation, gateway
+policy, custody, session selection or which model served a request.
+A client that trusts only the Venice route has no independent statement
+in that response. Teep does not contact another authority to authorize it.
+
 An explicit `allow_fail` list replaces the format defaults. If it omits
 `aci_keyset_binding`, a compatibility report blocks inference and the
 standalone probe. The factor does not apply to other attestation formats.
