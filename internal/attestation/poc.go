@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -279,22 +278,17 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 		go func() {
 			body := map[string]string{"quote": hexQuote}
 			resp, err := c.postJSON(ctx1, peer, "/get_jwt", body)
-			if err != nil {
-				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1 POST to %s: %w", peer, err)}
-				return
-			}
-			if resp.statusCode == 403 {
+			if errors.Is(err, attestationStatusError(http.StatusForbidden)) {
 				slog.DebugContext(ctx1, "PoC: peer returned 403 (not whitelisted)", "peer", peer)
 				collectCh <- collectResult{peer: peer, forbidden: true}
 				return
 			}
-			if resp.statusCode != 200 {
-				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1: %s returned HTTP %d: %q",
-					peer, resp.statusCode, truncate(string(resp.body), 256))}
+			if err != nil {
+				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1 POST to %s: %w", peer, err)}
 				return
 			}
 			var s1 stage1Response
-			if _, _, err := jsonstrict.UnmarshalWarn(resp.body, &s1, "PoC stage 1 response"); err != nil {
+			if _, _, err := jsonstrict.UnmarshalWarn(resp, &s1, "PoC stage 1 response"); err != nil {
 				collectCh <- collectResult{peer: peer, err: fmt.Errorf("stage 1: parse response from %s: %w", peer, err)}
 				return
 			}
@@ -385,21 +379,18 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 		}
 
 		resp, err := c.postJSON(ctx, n.peerURL, "/get_jwt", reqBody)
-		if err != nil {
-			return &PoCResult{Err: fmt.Errorf("stage 2 POST to %s: %w", n.peerURL, err)}
-		}
-		if resp.statusCode == 403 {
+		if errors.Is(err, attestationStatusError(http.StatusForbidden)) {
 			return &PoCResult{Registered: false}
 		}
-		if resp.statusCode != 200 {
-			return &PoCResult{Err: fmt.Errorf("stage 2: %s returned HTTP %d: %q", n.peerURL, resp.statusCode, truncate(string(resp.body), 256))}
+		if err != nil {
+			return &PoCResult{Err: fmt.Errorf("stage 2 POST to %s: %w", n.peerURL, err)}
 		}
 
 		// Check if this is the final response (has jwt field). The body may be
 		// either a final JWT object or a map of partial sigs, so plain Unmarshal
 		// is used here; unknown moniker keys in partial-sig responses are expected.
 		var s2 stage2Response
-		if err := json.Unmarshal(resp.body, &s2); err != nil {
+		if err := json.Unmarshal(resp, &s2); err != nil {
 			return &PoCResult{Err: fmt.Errorf("stage 2: parse response from %s: %w", n.peerURL, err)}
 		}
 
@@ -438,7 +429,7 @@ func (c *PoCClient) CheckQuote(ctx context.Context, hexQuote string) *PoCResult 
 		// Re-unmarshal as map[string]string: s2.JWT was empty so this is a
 		// partial-sig response with moniker→sig entries (unknown keys expected).
 		var sigs map[string]string
-		if err := json.Unmarshal(resp.body, &sigs); err != nil {
+		if err := json.Unmarshal(resp, &sigs); err != nil {
 			return &PoCResult{Err: fmt.Errorf("stage 2: parse partial sigs from %s: %w", n.peerURL, err)}
 		}
 		partialSigs = sigs
@@ -455,12 +446,7 @@ func (c *PoCClient) jwtVerificationTime() time.Time {
 	return c.verificationTime
 }
 
-type httpResult struct {
-	statusCode int
-	body       []byte
-}
-
-func (c *PoCClient) postJSON(ctx context.Context, baseURL, path string, payload any) (*httpResult, error) {
+func (c *PoCClient) postJSON(ctx context.Context, baseURL, path string, payload any) ([]byte, error) {
 	jsonBody, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
@@ -481,13 +467,5 @@ func (c *PoCClient) postJSON(ctx context.Context, baseURL, path string, payload 
 	defer resp.Body.Close()
 
 	const maxPoCResponseBytes = 1 << 20 // 1 MiB max
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPoCResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if len(body) > maxPoCResponseBytes {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxPoCResponseBytes)
-	}
-
-	return &httpResult{statusCode: resp.StatusCode, body: body}, nil
+	return ReadResponse(resp, maxPoCResponseBytes)
 }
