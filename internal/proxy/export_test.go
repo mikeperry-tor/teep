@@ -67,3 +67,8 @@ func (s *Server) PutAuthorizationForTest(ctx context.Context, name, model string
 	})
 	return err
 }
+
+// ExchangeCounts exposes a snapshot of completed checks for integration tests.
+func (s *Server) ExchangeCounts(model string) map[string]exchangeCounts {
+	return s.buildDashboardData().Models[model].ExchangeChecks
+}

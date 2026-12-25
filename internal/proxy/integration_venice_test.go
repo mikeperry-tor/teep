@@ -4,17 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/config"
-	"github.com/13rac1/teep/internal/e2ee"
-	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
 // skipIntegration skips the test if VENICE_API_KEY is unset or if running
@@ -148,7 +143,7 @@ func TestIntegration_Venice(t *testing.T) {
 			if tc.tools {
 				body = toolChatBody(model, tc.stream)
 			}
-			result, report, err := veniceChatAndReport(ctx, t, integrationClient, srv.URL, model, body, tc.stream, tc.tools)
+			result, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, tc.stream, tc.tools)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,42 +156,6 @@ func TestIntegration_Venice(t *testing.T) {
 			}
 		})
 	}
-}
-
-func veniceChatAndReport(ctx context.Context, t *testing.T, client *http.Client, origin, model, body string, stream, tools bool) (veniceCompletion, *attestation.VerificationReport, error) {
-	t.Helper()
-	result, err := veniceChat(ctx, client, origin, body, stream)
-	if err != nil {
-		return result, nil, err
-	}
-	if !tools && (!result.text || len(result.calls) != 0) {
-		return result, nil, errors.New("expected a text completion")
-	}
-	if tools && len(result.calls) > 0 {
-		assertToolCallLeavesPlaintext(t, "venice", result.calls)
-	}
-	endpoint := origin + "/v1/tee/report?provider=venice&model=" + url.QueryEscape(strings.TrimPrefix(model, "venice:"))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
-	if err != nil {
-		t.Fatal("construct report request")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal("GET report failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("report HTTP status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, e2ee.MaxNonStreamResponseBytes+1))
-	if err != nil || len(data) > e2ee.MaxNonStreamResponseBytes {
-		t.Fatal("cannot read complete report")
-	}
-	var report attestation.VerificationReport
-	if _, _, err := jsonstrict.Unmarshal(data, &report); err != nil {
-		t.Fatal("invalid report")
-	}
-	return result, &report, nil
 }
 
 func TestVeniceLiveSelection(t *testing.T) {

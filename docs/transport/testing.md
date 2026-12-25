@@ -214,6 +214,19 @@ and overwrites the gateway `PeerSPKIDER` with a freshly generated ECDSA P-256
 key to test mismatch rejection. Production replay must reject that evidence
 before inference; fixture tests do not waive TLS binding.
 
+### Phala Cloud encrypted chat
+
+Run `make integration-phalacloud` with `PHALA_API_KEY`. The default
+model is `qwen/qwen-2.5-7b-instruct`. Set `PHALA_MODEL` to exercise
+another canonical v2.1 route. The [chat tests](../../internal/proxy/integration_phalacloud_test.go)
+start a separate online proxy per case. They require a complete reply,
+gateway verification and a v2.1 derivation result. The derivation check
+can fail under the default policy. For each client mode the exchange
+counters must show successful encryption and receipt verification.
+A separate result records the request transformation. An allowed failure
+there does not establish what the model received. The embeddings test
+requires a local refusal because this encryption protocol covers only chat.
+
 ### Venice live routes
 
 Export only `VENICE_API_KEY`. Confirm the deployment against the

@@ -9,83 +9,85 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
 	"github.com/13rac1/teep/internal/jsonstrict"
 )
 
-type veniceCompletion struct {
+type integrationCompletion struct {
 	text  bool
 	calls []integrationToolCallLeaf
 }
 
-type veniceMessage struct {
+type integrationMessage struct {
 	Content   string            `json:"content"`
 	Reasoning string            `json:"reasoning_content"`
 	Tools     []json.RawMessage `json:"tool_calls"`
 }
 
-type veniceReply struct {
+type integrationReply struct {
 	Error   json.RawMessage `json:"error"`
 	Choices []struct {
-		Delta   *veniceMessage `json:"delta"`
-		Message *veniceMessage `json:"message"`
-		Finish  string         `json:"finish_reason"`
+		Delta   *integrationMessage `json:"delta"`
+		Message *integrationMessage `json:"message"`
+		Finish  string              `json:"finish_reason"`
 	} `json:"choices"`
 	Usage json.RawMessage `json:"usage"`
 }
 
 // A report can precede a failed relay. Consume the completion before
 // consulting it. An upstream failure never becomes a tool coverage skip.
-func veniceChat(ctx context.Context, client *http.Client, origin, body string, stream bool) (veniceCompletion, error) {
+func integrationChat(ctx context.Context, client *http.Client, origin, body string, stream bool) (integrationCompletion, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/v1/chat/completions", strings.NewReader(body))
 	if err != nil {
-		return veniceCompletion{}, errors.New("construct chat request")
+		return integrationCompletion{}, errors.New("construct chat request")
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return veniceCompletion{}, errors.New("chat transport failed")
+		return integrationCompletion{}, errors.New("chat transport failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return veniceCompletion{}, fmt.Errorf("chat HTTP status %d", resp.StatusCode)
+		return integrationCompletion{}, fmt.Errorf("chat HTTP status %d", resp.StatusCode)
 	}
 	if stream {
-		return veniceStream(resp.Body)
+		return integrationStream(resp.Body)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, e2ee.MaxNonStreamResponseBytes+1))
 	if err != nil || len(data) > e2ee.MaxNonStreamResponseBytes {
-		return veniceCompletion{}, errors.New("cannot read complete chat reply")
+		return integrationCompletion{}, errors.New("cannot read complete chat reply")
 	}
-	var reply veniceReply
+	var reply integrationReply
 	if _, _, err := jsonstrict.Unmarshal(data, &reply); err != nil || reply.Error != nil || len(reply.Choices) != 1 || reply.Choices[0].Message == nil {
-		return veniceCompletion{}, errors.New("invalid chat reply")
+		return integrationCompletion{}, errors.New("invalid chat reply")
 	}
 	calls, err := decodeNonStreamToolCallLeaves(data)
 	if err != nil {
-		return veniceCompletion{}, errors.New("invalid tool calls")
+		return integrationCompletion{}, errors.New("invalid tool calls")
 	}
 	choice := reply.Choices[0]
-	return completedVeniceReply(choice.Finish, choice.Message.hasText(), calls)
+	return completedIntegrationReply(choice.Finish, choice.Message.hasText(), calls)
 }
 
-func (m *veniceMessage) hasText() bool {
+func (m *integrationMessage) hasText() bool {
 	return isPrintableUTF8(m.Content) && m.Content != "" || isPrintableUTF8(m.Reasoning) && m.Reasoning != ""
 }
 
-func completedVeniceReply(reason string, text bool, calls []integrationToolCallLeaf) (veniceCompletion, error) {
+func completedIntegrationReply(reason string, text bool, calls []integrationToolCallLeaf) (integrationCompletion, error) {
 	if reason == "tool_calls" && len(calls) > 0 || reason == "stop" && text && len(calls) == 0 {
-		return veniceCompletion{text: text, calls: calls}, nil
+		return integrationCompletion{text: text, calls: calls}, nil
 	}
-	return veniceCompletion{}, errors.New("incomplete chat reply")
+	return integrationCompletion{}, errors.New("incomplete chat reply")
 }
 
-func veniceStream(body io.Reader) (veniceCompletion, error) {
+func integrationStream(body io.Reader) (integrationCompletion, error) {
 	scanner := bufio.NewScanner(body)
 	// Use the same SSE line bound as readSSEChunks.
 	scanner.Buffer(nil, 2<<20)
@@ -100,22 +102,22 @@ func veniceStream(body io.Reader) (veniceCompletion, error) {
 		}
 		data, ok := strings.CutPrefix(line, "data:")
 		if !ok || done {
-			return veniceCompletion{}, errors.New("unexpected stream event")
+			return integrationCompletion{}, errors.New("unexpected stream event")
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
 			done = true
 			continue
 		}
-		var chunk veniceReply
+		var chunk integrationReply
 		if _, _, err := jsonstrict.Unmarshal([]byte(data), &chunk); err != nil || chunk.Error != nil {
-			return veniceCompletion{}, errors.New("invalid stream event")
+			return integrationCompletion{}, errors.New("invalid stream event")
 		}
 		if len(chunk.Choices) == 0 && len(chunk.Usage) > 0 && finish != "" {
 			continue
 		}
 		if finish != "" || len(chunk.Choices) != 1 || chunk.Choices[0].Delta == nil {
-			return veniceCompletion{}, errors.New("invalid stream choices")
+			return integrationCompletion{}, errors.New("invalid stream choices")
 		}
 		choice := chunk.Choices[0]
 		finish = choice.Finish
@@ -123,19 +125,59 @@ func veniceStream(body io.Reader) (veniceCompletion, error) {
 		if len(choice.Delta.Tools) > 0 {
 			toolBytes += len(data)
 			if toolBytes > e2ee.MaxNonStreamResponseBytes {
-				return veniceCompletion{}, errors.New("tool reassembly exceeds the response buffer")
+				return integrationCompletion{}, errors.New("tool reassembly exceeds the response buffer")
 			}
 			tools = append(tools, data)
 		}
 	}
 	if scanner.Err() != nil || !done {
-		return veniceCompletion{}, errors.New("incomplete chat stream")
+		return integrationCompletion{}, errors.New("incomplete chat stream")
 	}
 	calls, err := decodeStreamToolCallLeaves(tools)
 	if err != nil {
-		return veniceCompletion{}, errors.New("invalid streamed tool calls")
+		return integrationCompletion{}, errors.New("invalid streamed tool calls")
 	}
-	return completedVeniceReply(finish, text, calls)
+	return completedIntegrationReply(finish, text, calls)
+}
+
+func integrationChatAndReport(ctx context.Context, t *testing.T, client *http.Client, origin, model, body string, stream, tools bool) (integrationCompletion, *attestation.VerificationReport, error) {
+	t.Helper()
+	provider, upstream, ok := strings.Cut(model, ":")
+	if !ok || provider == "" || upstream == "" {
+		t.Fatal("expected provider and model")
+	}
+	result, err := integrationChat(ctx, client, origin, body, stream)
+	if err != nil {
+		return result, nil, err
+	}
+	if !tools && (!result.text || len(result.calls) != 0) {
+		return result, nil, errors.New("expected a text completion")
+	}
+	if tools && len(result.calls) > 0 {
+		assertToolCallLeavesPlaintext(t, provider, result.calls)
+	}
+	endpoint := origin + "/v1/tee/report?provider=" + url.QueryEscape(provider) + "&model=" + url.QueryEscape(upstream)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
+	if err != nil {
+		t.Fatal("construct report request")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal("GET report failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("report HTTP status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, e2ee.MaxNonStreamResponseBytes+1))
+	if err != nil || len(data) > e2ee.MaxNonStreamResponseBytes {
+		t.Fatal("cannot read complete report")
+	}
+	var report attestation.VerificationReport
+	if _, _, err := jsonstrict.Unmarshal(data, &report); err != nil {
+		t.Fatal("invalid report")
+	}
+	return result, &report, nil
 }
 
 func TestVeniceCompletion(t *testing.T) {
@@ -182,7 +224,7 @@ func TestVeniceCompletion(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
-			_, _, err := veniceChatAndReport(t.Context(), t, srv.Client(), srv.URL, liveDstack, "{}", tc.stream, false)
+			_, _, err := integrationChatAndReport(t.Context(), t, srv.Client(), srv.URL, liveDstack, "{}", tc.stream, false)
 			var wantGets int32
 			if tc.ok {
 				wantGets = 1

@@ -208,6 +208,9 @@ func TestIntegrationConfigsUseServeAllowFailPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := tt.build(t)
+			if tt.name == "phalacloud" && (cfg.Offline || !cfg.Providers[tt.providerName].E2EE) {
+				t.Fatal("Phala Cloud integration must exercise online encrypted chat")
+			}
 			if cfg.AllowFail != nil || cfg.GlobalAllowFailDefined {
 				t.Fatalf("integration config must not set global allow_fail")
 			}
