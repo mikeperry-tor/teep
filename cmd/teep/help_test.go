@@ -378,11 +378,32 @@ func TestSharedFactorReference(t *testing.T) {
 		attestation.FactorCMActions, attestation.FactorGWNonceMatch, attestation.FactorGWQuotePresent,
 		attestation.FactorGWQuoteStructure, attestation.FactorGWCertChain, attestation.FactorGWQuoteSignature,
 		attestation.FactorGWDebugDisabled, attestation.FactorGWMeasurement, attestation.FactorGWHardwareConfig,
-		attestation.FactorGWReportData,
+		attestation.FactorGWReportData, attestation.FactorCPUGPUChain,
 	} {
 		f, ok := findFactorByName(name)
 		if !ok || f.Description == "" || !strings.HasPrefix(rows[name], f.Description) {
 			t.Errorf("factor reference and CLI disagree about %s", name)
+		}
+	}
+}
+
+func TestCPUGPUChainHelp(t *testing.T) {
+	f, ok := findFactorByName(attestation.FactorCPUGPUChain)
+	if !ok {
+		t.Fatal("missing CPU and GPU binding help")
+	}
+	for _, term := range []string{
+		"Tinfoil", "GPU evidence hash", "CPU REPORTDATA", "rejects all device evidence items",
+		"no supported route passes", attestation.FactorTEEReportData, attestation.FactorNvidiaClientNonce,
+		"proves neither a joint request nor that the CPU and GPU are on the same machine",
+	} {
+		if !strings.Contains(f.Description, term) {
+			t.Errorf("CPU and GPU binding help omits %q", term)
+		}
+	}
+	for _, term := range []string{"factors 1, 8, 14", "requested together", "RTMR"} {
+		if strings.Contains(f.Description, term) {
+			t.Errorf("CPU and GPU binding help retains %q", term)
 		}
 	}
 }
