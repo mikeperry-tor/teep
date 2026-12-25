@@ -189,9 +189,14 @@ When evidence covers a shared router, the dashboard shows
 `router@authority` for all its models. These labels do not determine
 which requests share a cooldown. Report-cache entries keep the model name.
 
+Explore and inference share the report-cache cooldown. Explore returns
+HTTP 503 without fetching attestation during that delay. If independent
+fetches overlap, the first recorded failure sets the delay. A later
+failure cannot shorten or extend an active entry.
+
 An intermediate collateral failure does not establish that verification has
 failed. Finish the bounded retrieval operation before recording a negative
-entry for a terminal verification failure. Concurrent requests for the same
+entry for a terminal verification failure. Concurrent inference requests for the same
 evidence scope join that verification instead of starting separate retry
 sequences. A waiting client's cancellation must neither cancel shared
 verification nor negatively cache it. Cancellation of the shared operation

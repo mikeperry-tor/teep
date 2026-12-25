@@ -133,6 +133,11 @@ func (s *Server) handleExploreAttest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if info, blocked := s.negCache.ActiveInfo(prov.Name, cacheModelFor(ctx, upstreamModel)); blocked {
+		s.logNegativeCacheHit(ctx, "explore_attest", prov, upstreamModel, &info, nil)
+		http.Error(w, "attestation recently failed", http.StatusServiceUnavailable)
+		return
+	}
 	report, _ := s.fetchAndVerify(ctx, prov, upstreamModel)
 	if report == nil {
 		http.Error(w, "attestation fetch failed; see server logs", http.StatusBadGateway)

@@ -555,14 +555,64 @@ func (c *NegativeCache) Record(provider, model string) NegativeCacheRecord {
 // RecordScope keeps the display label separate from the exact lookup key.
 // A minimum delay applies only to this entry and cannot enable a disabled cache.
 func (c *NegativeCache) RecordScope(provider, identity, label string, minimum time.Duration) NegativeCacheRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recordLocked(cacheKey{provider, identity}, label, minimum, time.Now())
+}
+
+// RecordReportFailure starts a cooldown only if none is active.
+// Explore and inference can finish independent fetches for the same model.
+// The result describes the effective entry and whether this call wrote it.
+func (c *NegativeCache) RecordReportFailure(provider, model string, minimum time.Duration) (NegativeCacheRecord, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := cacheKey{provider, model}
+	now := time.Now()
+	if entry, ok := c.entries[key]; ok && now.Sub(entry.recordedAt) < entry.ttl {
+		return NegativeCacheRecord{Provider: provider, Model: entry.label, RecordedAt: entry.recordedAt, TTL: entry.ttl}, false
+	}
+	return c.recordLocked(key, model, minimum, now), true
+}
+
+// Len returns the number of entries in the negative cache (including expired ones).
+func (c *NegativeCache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.entries)
+}
+
+// BlockedEntry describes a provider+model pair currently blocked by the
+// negative cache.
+type BlockedEntry struct {
+	Provider  string
+	Model     string
+	ExpiresAt time.Time
+}
+
+// Blocked returns all non-expired entries in the negative cache. The read lock
+// is held for the full iteration; the returned slice is an independent snapshot.
+func (c *NegativeCache) Blocked() []BlockedEntry {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	now := time.Now()
+	var out []BlockedEntry
+	for k, entry := range c.entries {
+		if now.Sub(entry.recordedAt) < entry.ttl {
+			out = append(out, BlockedEntry{
+				Provider:  k.provider,
+				Model:     entry.label,
+				ExpiresAt: entry.recordedAt.Add(entry.ttl),
+			})
+		}
+	}
+	return out
+}
+
+func (c *NegativeCache) recordLocked(key cacheKey, label string, minimum time.Duration, recordedAt time.Time) NegativeCacheRecord {
 	ttl := c.ttl
 	if ttl > 0 {
 		ttl = max(ttl, minimum)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	key := cacheKey{provider, identity}
-	recordedAt := time.Now()
 	// Only evict when inserting a new key that would exceed the cap.
 	// Updates to existing keys don't grow the map.
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxCacheEntries {
@@ -598,45 +648,11 @@ func (c *NegativeCache) RecordScope(provider, identity, label string, minimum ti
 	}
 	c.entries[key] = negativeEntry{recordedAt: recordedAt, label: label, ttl: ttl}
 	return NegativeCacheRecord{
-		Provider:   provider,
+		Provider:   key.provider,
 		Model:      label,
 		RecordedAt: recordedAt,
 		TTL:        ttl,
 	}
-}
-
-// Len returns the number of entries in the negative cache (including expired ones).
-func (c *NegativeCache) Len() int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return len(c.entries)
-}
-
-// BlockedEntry describes a provider+model pair currently blocked by the
-// negative cache.
-type BlockedEntry struct {
-	Provider  string
-	Model     string
-	ExpiresAt time.Time
-}
-
-// Blocked returns all non-expired entries in the negative cache. The read lock
-// is held for the full iteration; the returned slice is an independent snapshot.
-func (c *NegativeCache) Blocked() []BlockedEntry {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	now := time.Now()
-	var out []BlockedEntry
-	for k, entry := range c.entries {
-		if now.Sub(entry.recordedAt) < entry.ttl {
-			out = append(out, BlockedEntry{
-				Provider:  k.provider,
-				Model:     entry.label,
-				ExpiresAt: entry.recordedAt.Add(entry.ttl),
-			})
-		}
-	}
-	return out
 }
 
 // signingKeyEntry stores a REPORTDATA-verified signing key and fetch time.

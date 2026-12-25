@@ -2458,12 +2458,16 @@ func (s *Server) recordNegativeCache(
 		return
 	}
 	cacheModel := cacheModelFor(ctx, model)
-	record := s.negCache.RecordScope(prov.Name, cacheModel, cacheModel, prov.AttestationCooldown(err))
+	record, started := s.negCache.RecordReportFailure(prov.Name, cacheModel, prov.AttestationCooldown(err))
 	attrs := negativeCacheRecordLogAttrs(action, prov, model, &record, report)
 	if err != nil {
 		attrs = append(attrs, "err", err)
 	}
-	slog.WarnContext(ctx, "negative cache recorded", attrs...)
+	if started {
+		slog.WarnContext(ctx, "negative cache recorded", attrs...)
+	} else {
+		slog.WarnContext(ctx, "active cooldown retained", attrs...)
+	}
 }
 
 func (s *Server) logNegativeCacheHit(

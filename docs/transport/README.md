@@ -184,8 +184,9 @@ The verification fills the signing-key cache when the report passes
 enforcement, and then fills the report cache. Each waiting request then
 enforces the shared report as after a cache hit.
 Only one waiting request receives the raw attestation for E2EE key exchange,
-because it can contain a single-use nonce. The Explore attestation endpoint
-does not write the report cache.
+because it can contain a single-use nonce. For report-cache providers,
+Explore checks the [failure cooldown](retries.md#failure-scope) before
+starting its own fresh attestation. It does not publish the report.
 For an E2EE request, a cached report without its signing key is a cache miss.
 The request starts or joins the verification and uses only the signing key
 that the verification publishes. If the Chutes nonce pool fails or returns a

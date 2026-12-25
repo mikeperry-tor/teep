@@ -795,3 +795,30 @@ func TestNegativeCacheScopedDelay(t *testing.T) {
 		}
 	})
 }
+
+func TestNegativeCacheReportFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := NewNegativeCache(30 * time.Second)
+		first, started := cache.RecordReportFailure("p", "m", 45*time.Second)
+		if !started || first.TTL != 45*time.Second {
+			t.Fatalf("initial entry %+v", first)
+		}
+		time.Sleep(31 * time.Second)
+		for _, hint := range []time.Duration{0, time.Minute} {
+			retained, changed := cache.RecordReportFailure("p", "m", hint)
+			if changed || retained != first {
+				t.Fatalf("replaced active entry %+v", retained)
+			}
+		}
+		time.Sleep(14 * time.Second)
+		next, started := cache.RecordReportFailure("p", "m", 0)
+		if !started || next.TTL != 30*time.Second || !next.RecordedAt.After(first.RecordedAt) {
+			t.Fatalf("failed to replace expired entry %+v", next)
+		}
+		disabled := NewNegativeCache(0)
+		disabled.RecordReportFailure("p", "m", time.Minute)
+		if disabled.IsBlocked("p", "m") {
+			t.Fatal("record enabled disabled cache")
+		}
+	})
+}
