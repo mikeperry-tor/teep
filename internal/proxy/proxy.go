@@ -2449,7 +2449,7 @@ func (s *Server) recordNegativeCache(
 		panic("recordNegativeCache called with nil provider")
 	}
 	cacheModel := cacheModelFor(ctx, model)
-	record := s.negCache.Record(prov.Name, cacheModel)
+	record := s.negCache.RecordScope(prov.Name, cacheModel, cacheModel, prov.AttestationCooldown(err))
 	attrs := negativeCacheRecordLogAttrs(action, prov, model, &record, report)
 	if err != nil {
 		attrs = append(attrs, "err", err)

@@ -481,6 +481,7 @@ type NegativeCache struct {
 }
 
 type negativeEntry struct {
+	ttl        time.Duration
 	recordedAt time.Time
 	label      string
 }
@@ -519,7 +520,7 @@ func (c *NegativeCache) IsBlocked(provider, model string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	entry, ok := c.entries[cacheKey{provider, model}]
-	return ok && time.Since(entry.recordedAt) < c.ttl
+	return ok && time.Since(entry.recordedAt) < entry.ttl
 }
 
 // ActiveInfo returns metadata for an active negative-cache entry.
@@ -532,7 +533,7 @@ func (c *NegativeCache) ActiveInfo(provider, model string) (NegativeCacheInfo, b
 	}
 	now := time.Now()
 	age := now.Sub(entry.recordedAt)
-	if age >= c.ttl {
+	if age >= entry.ttl {
 		return NegativeCacheInfo{}, false
 	}
 	return NegativeCacheInfo{
@@ -540,19 +541,24 @@ func (c *NegativeCache) ActiveInfo(provider, model string) (NegativeCacheInfo, b
 		Model:      entry.label,
 		RecordedAt: entry.recordedAt,
 		Age:        age,
-		TTL:        c.ttl,
-		Remaining:  c.ttl - age,
+		TTL:        entry.ttl,
+		Remaining:  entry.ttl - age,
 	}, true
 }
 
 // Record records an attestation failure for the given provider and model and
 // returns stable metadata for the recorded entry.
 func (c *NegativeCache) Record(provider, model string) NegativeCacheRecord {
-	return c.RecordScope(provider, model, model)
+	return c.RecordScope(provider, model, model, 0)
 }
 
 // RecordScope keeps the display label separate from the exact lookup key.
-func (c *NegativeCache) RecordScope(provider, identity, label string) NegativeCacheRecord {
+// A minimum delay applies only to this entry and cannot enable a disabled cache.
+func (c *NegativeCache) RecordScope(provider, identity, label string, minimum time.Duration) NegativeCacheRecord {
+	ttl := c.ttl
+	if ttl > 0 {
+		ttl = max(ttl, minimum)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := cacheKey{provider, identity}
@@ -562,7 +568,7 @@ func (c *NegativeCache) RecordScope(provider, identity, label string) NegativeCa
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxCacheEntries {
 		sizeBefore := len(c.entries)
 		for k, entry := range c.entries {
-			if recordedAt.Sub(entry.recordedAt) > c.ttl {
+			if recordedAt.Sub(entry.recordedAt) >= entry.ttl {
 				delete(c.entries, k)
 			}
 		}
@@ -590,12 +596,12 @@ func (c *NegativeCache) RecordScope(provider, identity, label string) NegativeCa
 			c.lastEvictWarn = recordedAt
 		}
 	}
-	c.entries[key] = negativeEntry{recordedAt: recordedAt, label: label}
+	c.entries[key] = negativeEntry{recordedAt: recordedAt, label: label, ttl: ttl}
 	return NegativeCacheRecord{
 		Provider:   provider,
 		Model:      label,
 		RecordedAt: recordedAt,
-		TTL:        c.ttl,
+		TTL:        ttl,
 	}
 }
 
@@ -622,11 +628,11 @@ func (c *NegativeCache) Blocked() []BlockedEntry {
 	now := time.Now()
 	var out []BlockedEntry
 	for k, entry := range c.entries {
-		if now.Sub(entry.recordedAt) < c.ttl {
+		if now.Sub(entry.recordedAt) < entry.ttl {
 			out = append(out, BlockedEntry{
 				Provider:  k.provider,
 				Model:     entry.label,
-				ExpiresAt: entry.recordedAt.Add(c.ttl),
+				ExpiresAt: entry.recordedAt.Add(entry.ttl),
 			})
 		}
 	}

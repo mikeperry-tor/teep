@@ -2,8 +2,10 @@ package attestation
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -754,4 +756,42 @@ func TestNoncePrefix_Short(t *testing.T) {
 	if got != "abc" {
 		t.Errorf("NoncePrefix(%q) = %q, want %q", hex, got, "abc")
 	}
+}
+
+func TestNegativeCacheScopedDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const base = 30 * time.Second
+		cache := NewNegativeCache(base)
+		record := cache.RecordScope("p", "key", "model@host", time.Minute)
+		for i := 1; i < maxCacheEntries; i++ {
+			cache.Record("p", strconv.Itoa(i))
+		}
+		time.Sleep(base)
+		cache.Record("p", "other")
+		info, ok := cache.ActiveInfo("p", "key")
+		if !ok || !cache.IsBlocked("p", "key") || record.TTL != time.Minute || info.TTL != record.TTL || info.Remaining != base || cache.Len() != 2 {
+			t.Fatalf("unexpected retained entry %+v, size %d", info, cache.Len())
+		}
+		var found bool
+		for _, entry := range cache.Blocked() {
+			if entry.Model == "model@host" {
+				found = entry.ExpiresAt.Equal(record.RecordedAt.Add(time.Minute))
+			}
+		}
+		if !found {
+			t.Fatal("dashboard missing extended expiry")
+		}
+		time.Sleep(base)
+		if _, ok := cache.ActiveInfo("p", "key"); ok || cache.IsBlocked("p", "key") || len(cache.Blocked()) != 0 {
+			t.Fatal("cooldown retained after expiry")
+		}
+		if cache.Record("p", "key").TTL != base {
+			t.Fatal("extended subsequent failure")
+		}
+		disabled := NewNegativeCache(0)
+		disabled.RecordScope("p", "key", "model", time.Minute)
+		if disabled.IsBlocked("p", "key") {
+			t.Fatal("hint enabled disabled cache")
+		}
+	})
 }

@@ -80,6 +80,11 @@ even an allowed REPORTDATA failure prevents key admission. The proxy
 returns HTTP 502 without sending inference if it cannot authenticate the
 key of an otherwise allowed report.
 
+If attestation returns HTTP 429, the proxy blocks new attempts for
+the affected entry for [30 to 60 seconds](../../transport/retries.md#venice-attestation-cooldown).
+Other models can still verify independently. This scope does not
+establish which requests share a quota at Venice.
+
 The [authorization store](../../transport/README.md) identifies the
 Venice key by configured authority and exact model. A key-only authorization
 does not establish a TLS pin. The one-hour limit on reuse bounds the time

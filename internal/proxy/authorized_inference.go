@@ -643,7 +643,7 @@ func (s *Server) rejectResponseAuthorization(key provider.AuthorizationKey, gene
 	if !ok || record.value.generation != generation {
 		return false
 	}
-	s.recordAuthorizationCooldown(key)
+	s.recordAuthorizationCooldown(key, 0)
 	delete(store.entries, key)
 	return true
 }

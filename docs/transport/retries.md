@@ -166,6 +166,24 @@ re-fetches the NVIDIA JWKS and retries signature verification once when it sees
 an unverifiable token (`jwt.ErrTokenUnverifiable`, such as after key rotation)
 and the cached JWKS is not too fresh to re-fetch.
 
+### Venice attestation cooldown
+
+An HTTP 429 from the Venice attestation endpoint ends the fetch.
+The proxy accepts one `Retry-After` value with a delay from 30 through
+60 seconds. Teep accepts decimal seconds or an HTTP date relative to
+the local clock when it processes the error. If the value is absent,
+repeated, malformed or outside that range, the cooldown is 30 seconds.
+Teep does not use an excessive value as a request for 60 seconds.
+
+The delay applies only to the failed entry. With encryption enabled,
+that entry covers the model and authority for this provider. With
+encryption disabled, it covers the provider and model in the report
+cache. A cache hit does not restart the delay. The hint cannot extend
+a key lifetime, start another attempt or change the cooldown for an
+inference failure. Standalone verification does not wait or retry on 429.
+
+### Failure scope
+
 The dashboard identifies a blocked authorization by `model@authority`.
 When evidence covers a shared router, the dashboard shows
 `router@authority` for all its models. These labels do not determine

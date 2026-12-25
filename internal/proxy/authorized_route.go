@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
@@ -64,13 +65,13 @@ func providerForRoute(prov *provider.Provider, route provider.ResolvedRoute) (*p
 	return &scoped, nil
 }
 
-func (s *Server) recordAuthorizationCooldown(key provider.AuthorizationKey) {
+func (s *Server) recordAuthorizationCooldown(key provider.AuthorizationKey, minimum time.Duration) time.Duration {
 	scope := key.EvidenceScope()
 	model := scope.Model()
 	if model == "" {
 		model = "router"
 	}
-	s.negCache.RecordScope(scope.ProviderName(), scope.SingleflightKey(), model+"@"+scope.Authority())
+	return s.negCache.RecordScope(scope.ProviderName(), scope.SingleflightKey(), model+"@"+scope.Authority(), minimum).TTL
 }
 
 func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider, route provider.ResolvedRoute, key provider.AuthorizationKey) (*authorization, *attestation.VerificationReport, error) {
@@ -108,10 +109,11 @@ func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider,
 			if verifyCtx.Err() != nil {
 				return
 			}
+			var ttl time.Duration
 			if !errors.Is(err, tlsct.ErrConnectionCapacity) {
-				s.recordAuthorizationCooldown(key)
+				ttl = s.recordAuthorizationCooldown(key, scoped.AttestationCooldown(err))
 			}
-			slog.WarnContext(verifyCtx, "route attestation failed", "provider", key.ProviderName(), "model", key.Model(), "action", action, "err", err)
+			slog.WarnContext(verifyCtx, "route attestation failed", "provider", key.ProviderName(), "model", key.Model(), "action", action, "ttl", ttl, "err", err)
 		}
 		report, raw, admission, err := s.fetchVerified(withCacheModel(verifyCtx, key.Model()+"@"+key.Authority()), scoped, key.Model(), recordFailure)
 		if err != nil {

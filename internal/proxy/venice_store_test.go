@@ -276,3 +276,78 @@ func TestVeniceStoreRestart(t *testing.T) {
 		})
 	}
 }
+
+func TestVeniceAttestationCooldown(t *testing.T) {
+	testtls.RunWithFallbackRoot(t, func(t *testing.T, a *testtls.Authority) {
+		t.Helper()
+		for _, encrypted := range []bool{true, false} {
+			t.Run(map[bool]string{true: "authorization", false: "report"}[encrypted], func(t *testing.T) {
+				var limited, other, unexpected atomic.Int32
+				ts := a.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet || r.URL.Path != "/api/v1/tee/attestation" {
+						unexpected.Add(1)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					switch r.URL.Query().Get("model") {
+					case "model":
+						limited.Add(1)
+						w.Header().Set("Retry-After", "52")
+					case "other":
+						other.Add(1)
+						w.Header().Add("Retry-After", "42")
+						w.Header().Add("Retry-After", "45")
+					default:
+						unexpected.Add(1)
+					}
+					w.WriteHeader(http.StatusTooManyRequests)
+				}))
+				cp := &config.Provider{Name: "venice", BaseURL: ts.URL, E2EE: encrypted, APIKey: "test"}
+				for _, model := range []string{"model", "other"} {
+					cp.Routes = append(cp.Routes, config.VeniceRoute{Model: model, Upstream: "test/" + model, Format: attestation.FormatDstack, Protocol: "v1"})
+				}
+				s, err := New(&config.Config{Offline: true, Providers: map[string]*config.Provider{cp.Name: cp}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				p := s.providers[cp.Name]
+				check := func(model string, want time.Duration) {
+					identity := model
+					if encrypted {
+						_, key, err := resolveRequestRoute(t.Context(), p, model)
+						if err != nil {
+							t.Fatal(err)
+						}
+						identity = key.EvidenceScope().SingleflightKey()
+					}
+					info, ok := s.negCache.ActiveInfo(p.Name, identity)
+					if !ok || info.TTL != want {
+						t.Errorf("model %s cooldown %+v, want %v", model, info, want)
+					}
+				}
+				var wg sync.WaitGroup
+				for range 6 {
+					wg.Go(func() {
+						if code, ok := veniceStoreChat(t.Context(), s, false); ok || (code != 502 && code != 503) {
+							t.Errorf("unexpected inference status %d, confirmation %t", code, ok)
+						}
+					})
+				}
+				wg.Wait()
+				check("model", 52*time.Second)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(strings.Replace(publicationTestBody, `"model":"model"`, `"model":"venice:other"`, 1)))
+				req.Header.Set("Content-Type", "application/json")
+				w := newInferenceRecorder()
+				s.endpointHandler(&chatEndpoint, nil)(w, req)
+				if w.Code != http.StatusBadGateway {
+					t.Errorf("independent model status %d", w.Code)
+				}
+				check("other", negativeCacheTTL)
+				if limited.Load() != 1 || other.Load() != 1 || unexpected.Load() != 0 {
+					t.Errorf("requests limited=%d other=%d unexpected=%d", limited.Load(), other.Load(), unexpected.Load())
+				}
+			})
+		}
+	})
+}
