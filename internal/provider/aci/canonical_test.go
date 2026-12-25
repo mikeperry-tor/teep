@@ -220,6 +220,7 @@ func TestBuildReportCanonicalBody(t *testing.T) {
 		{attestation.FactorNonceMatch, attestation.Fail, false, "no echoed nonce; freshness rests on gateway_tee_reportdata_binding"},
 		{attestation.FactorGWNonceMatch, attestation.Fail, false, "no echoed nonce"},
 		{attestation.FactorGWReportData, attestation.Pass, true, "binds the keyset digest"},
+		{attestation.FactorACIKeysetBinding, attestation.Pass, true, "binds the workload keyset digest and client nonce"},
 		{attestation.FactorACIKeyCustody, attestation.Pass, true, "e2ee key custody chain verified"},
 		{attestation.FactorNvidiaSignature, attestation.Fail, false, ""},
 	} {

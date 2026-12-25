@@ -100,7 +100,7 @@ Run a standalone check against any configured provider:
 teep verify venice --model e2ee-glm-5-3-flash
 ```
 
-Teep checks up to 60 factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
+Teep checks up to 61 configurable factors across hardware, encryption, and supply chain, then prints which pass, fail, or skip. Factors that skip are typically optional policy checks not configured for your setup. Factors that fail are known current limitations — see [attestation gaps](docs/attestation_gaps/) for details. A published result can also have the label ["Not yet handled by TEE Proof"](README_ADVANCED.md#published-results-not-yet-handled-by-tee-proof).
 
 Exits with code 1 if any enforced factor fails. For the full factor list, see [Verification Factors](#verification-factors).
 
@@ -168,7 +168,7 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 Is the encryption bound to the hardware? These checks verify the encryption key can't be swapped out, GPU attestation is valid, and E2EE key exchange is possible.
 
 <details>
-<summary>18 factors</summary>
+<summary>19 factors</summary>
 
 | # | Factor | Description |
 |---|--------|-------------|
@@ -190,6 +190,7 @@ Is the encryption bound to the hardware? These checks verify the encryption key 
 | 27 | `aci_receipt_verified` | Phala Cloud requires a [signed receipt](docs/providers/phalacloud/phalacloud_support.md#receipts). Once `teep verify` accepts the probe response headers, it checks the receipt even if the stream fails. Without accepted headers the check stays deferred. Replay keeps failures and defers recorded passes. `teep serve` checks each successful response separately. |
 | 28 | `aci_request_transformation_verified` | Phala Cloud allows this factor to fail. Teep checks whether the signed final request hash matches the request with only the session pin removed. See [receipts](docs/providers/phalacloud/phalacloud_support.md#receipts). |
 | 29 | `aci_x25519_derivation` | Phala Cloud allows this failure for ACI v2.1. The KMS signs a secp256k1 counterpart, leaving [X25519 derivation](docs/attestation_gaps/dstack_kms_key_custody.md#aci-x25519-custody) unproven. |
+| 30 | `aci_keyset_binding` | The gateway quote binds the complete workload keyset digest and client nonce. Phala Cloud requires this check. Venice and NanoGPT allow its failure on [ACI compatibility routes](docs/attestation_gaps/aci_gateway.md#aci-encryption-suites). |
 
 </details>
 
@@ -202,22 +203,22 @@ Is the software what it claims to be? These checks verify container provenance, 
 
 | # | Factor | Description |
 |---|--------|-------------|
-| 30 | `tls_key_binding` | TLS certificate key matches attestation document |
-| 31 | `cpu_gpu_chain` | CPU attestation cryptographically binds GPU attestation |
-| 32 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA (multi-GPU NVLink nodes) |
-| 33 | `measured_model_weights` | Attestation proves specific model weights by hash |
-| 34 | `build_transparency_log` | Checks build evidence against provider policy. See the [publisher verification limits](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
-| 35 | `component_recognition` | Attested supply-chain components are known for this provider and role |
-| 36 | `provider_signer_recognition` | The signer identity matches provider policy. For compose images, the certificate chain can remain unverified. |
-| 37 | `component_signature_recognition` | Signer evidence matches component policy. Some policies permit missing signatures. |
-| 38 | `cpu_id_registry` | CPU ID verified against a known-good hardware registry |
-| 39 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID, binding docker-compose manifest to hardware attestation |
-| 40 | `sigstore_verification` | Checks log coverage of image digests under provider policy. Presence alone cannot authenticate the publisher. |
-| 41 | `sigstore_code_verified` | Sigstore DSSE bundle code measurements match live enclave (Tinfoil-specific) |
-| 42 | `event_log_integrity` | Event log replayed against TDX RTMRs — proves log is authentic and complete |
-| 43 | `compose_manager_quote` | NEAR: the compose-manager quote is genuine, has the measurements of the verified instance quote, and its REPORTDATA binds sha256(action log) and the client nonce |
-| 44 | `compose_manager_tcb` | NEAR: the compose-manager quote TCB is UpToDate per Intel PCS |
-| 45 | `compose_manager_actions` | NEAR: every compose file the action log stages or brings up is served by GitHub at its commit under nearai/cvm-compose-files with its bytes (a fork's commit included) and pins every service image by digest, and every compose-manager it starts is nearaidev/compose-manager pinned by digest; commands, volumes and privileges are not checked |
+| 31 | `tls_key_binding` | TLS certificate key matches attestation document |
+| 32 | `cpu_gpu_chain` | CPU attestation cryptographically binds GPU attestation |
+| 33 | `nvswitch_binding` | NVSwitch fabric evidence hash verified in REPORTDATA (multi-GPU NVLink nodes) |
+| 34 | `measured_model_weights` | Attestation proves specific model weights by hash |
+| 35 | `build_transparency_log` | Checks build evidence against provider policy. See the [publisher verification limits](docs/providers/near/near_attestation.md#teep-publisher-verification-defect). |
+| 36 | `component_recognition` | Attested supply-chain components are known for this provider and role |
+| 37 | `provider_signer_recognition` | The signer identity matches provider policy. For compose images, the certificate chain can remain unverified. |
+| 38 | `component_signature_recognition` | Signer evidence matches component policy. Some policies permit missing signatures. |
+| 39 | `cpu_id_registry` | CPU ID verified against a known-good hardware registry |
+| 40 | `compose_binding` | `sha256(app_compose)` matches TDX MRConfigID, binding docker-compose manifest to hardware attestation |
+| 41 | `sigstore_verification` | Checks log coverage of image digests under provider policy. Presence alone cannot authenticate the publisher. |
+| 42 | `sigstore_code_verified` | Sigstore DSSE bundle code measurements match live enclave (Tinfoil-specific) |
+| 43 | `event_log_integrity` | Event log replayed against TDX RTMRs — proves log is authentic and complete |
+| 44 | `compose_manager_quote` | NEAR: the compose-manager quote is genuine, has the measurements of the verified instance quote, and its REPORTDATA binds sha256(action log) and the client nonce |
+| 45 | `compose_manager_tcb` | NEAR: the compose-manager quote TCB is UpToDate per Intel PCS |
+| 46 | `compose_manager_actions` | NEAR: every compose file the action log stages or brings up is served by GitHub at its commit under nearai/cvm-compose-files with its bytes (a fork's commit included) and pins every service image by digest, and every compose-manager it starts is nearaidev/compose-manager pinned by digest; commands, volumes and privileges are not checked |
 
 </details>
 
@@ -236,23 +237,27 @@ serving inference exposes none, and the core tee_* factors state that. See
 
 | # | Factor | Description |
 |---|--------|-------------|
-| 46 | `gateway_nonce_match` | Gateway request nonce matches the client nonce; a gateway-variant ACI/1 response echoes no nonce, so it fails, and freshness rests on `gateway_tee_reportdata_binding` |
-| 47 | `gateway_tee_quote_present` | Gateway quote or report is present |
-| 48 | `gateway_tee_quote_structure` | Gateway quote parses as valid QuoteV4 or SEV-SNP report |
-| 49 | `gateway_tee_cert_chain` | Gateway cert chain verifies against Intel or AMD root CA |
-| 50 | `gateway_tee_quote_signature` | Gateway quote signature valid |
-| 51 | `gateway_tee_debug_disabled` | Gateway debug bit is 0 (TDX TD_ATTRIBUTES or SEV-SNP guest policy) |
-| 52 | `gateway_tee_measurement` | Gateway measurements match the gateway policy allowlists |
-| 53 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
-| 54 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
-| 55 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
-| 56 | `gateway_compose_binding` | Gateway TDX MRConfigID binds sha256(app_compose) (version 1 holds it, version 3 holds the dstack launch document that contains it), and the hash is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
-| 57 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
-| 58 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
-| 59 | `gateway_tee_tcb_current` | TDX requires `UpToDate` from Intel PCS. SEV-SNP requires minimum bootloader, TEE, SNP firmware and microcode versions. |
-| 60 | `gateway_tee_tcb_not_revoked` | TDX requires verified Intel PCS collateral, including the PCK revocation list, and a known status other than `Revoked`. Offline mode skips both TDX checks. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
+| 47 | `gateway_nonce_match` | Gateway request nonce matches the client nonce; a gateway-variant ACI/1 response echoes no nonce, so it fails, and freshness rests on `gateway_tee_reportdata_binding` |
+| 48 | `gateway_tee_quote_present` | Gateway quote or report is present |
+| 49 | `gateway_tee_quote_structure` | Gateway quote parses as valid QuoteV4 or SEV-SNP report |
+| 50 | `gateway_tee_cert_chain` | Gateway cert chain verifies against Intel or AMD root CA |
+| 51 | `gateway_tee_quote_signature` | Gateway quote signature valid |
+| 52 | `gateway_tee_debug_disabled` | Gateway debug bit is 0 (TDX TD_ATTRIBUTES or SEV-SNP guest policy) |
+| 53 | `gateway_tee_measurement` | Gateway measurements match the gateway policy allowlists |
+| 54 | `gateway_tee_hardware_config` | Gateway RTMR[0] matches hardware config allowlist; for an SEV-SNP gateway, the guest policy forbids debug, the migration agent and single-socket mode, allows SMT, and the firmware build and version meet the minimums |
+| 55 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match boot config allowlists; not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot |
+| 56 | `gateway_tee_reportdata_binding` | Gateway REPORTDATA binding verified |
+| 57 | `gateway_compose_binding` | Gateway TDX MRConfigID binds sha256(app_compose) (version 1 holds it, version 3 holds the dstack launch document that contains it), and the hash is in `gateway_compose_hash_allow` when that list is set; with `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` set, the compose also passes the [template rule](docs/measurement_allowlists.md#gateway-policy); not applicable to an SEV-SNP gateway, unless a compose policy is set, which fails |
+| 58 | `gateway_cpu_id_registry` | Gateway CPU PPID verified in Proof of Cloud registry; not applicable to an SEV-SNP gateway |
+| 59 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match quote; not applicable to an SEV-SNP gateway, which exposes no event log |
+| 60 | `gateway_tee_tcb_current` | TDX requires `UpToDate` from Intel PCS. SEV-SNP requires minimum bootloader, TEE, SNP firmware and microcode versions. |
+| 61 | `gateway_tee_tcb_not_revoked` | TDX requires verified Intel PCS collateral, including the PCK revocation list, and a known status other than `Revoked`. Offline mode skips both TDX checks. SEV-SNP repeats the minimum version check without checking the AMD revocation list. |
 
 </details>
+
+The CLI also lists [`evidence_verified`](README_ADVANCED.md#unverified-evidence)
+as entry 62. Teep adds this failure only when required evidence lacks
+verification. An `allow_fail` list cannot waive it.
 
 For full factor descriptions, run `teep help factors` or see [README_ADVANCED.md](README_ADVANCED.md).
 

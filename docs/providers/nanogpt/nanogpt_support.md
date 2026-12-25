@@ -117,7 +117,11 @@ For an ACI/1 response:
   `gateway_nonce_match` fail and are allowed (`NanoGPTACIDefaultAllowFail`).
   Freshness rests on `gateway_tee_reportdata_binding`, and the GPU evidence
   nonce on `nvidia_nonce_client_bound`, both enforced.
-- `aci_key_custody` verifies the workload keyset digest and the dstack-KMS
+- [`aci_keyset_binding`](../../attestation_gaps/aci_gateway.md#aci-encryption-suites)
+  fails because the compatibility quote omits the full keyset digest.
+  NanoGPT allows this failure by default on ACI routes. An explicit
+  `allow_fail` list that omits this factor blocks these routes.
+- `aci_key_custody` recomputes the workload keyset digest and verifies the dstack-KMS
   custody chain to the KMS root and gateway app id that Venice and Phala
   Cloud share (`aci.GatewayPins`).
 - `aci_backend_named` fails: the attestation binds no backend for the

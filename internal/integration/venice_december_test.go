@@ -119,6 +119,9 @@ func TestVeniceDecemberReplay(t *testing.T) {
 				assertMustPass(t, report, []string{"e2ee_usable"})
 			}
 			if format == "dstack" {
+				if f := findFactor(t, report, "aci_keyset_binding"); f.Status != attestation.NotApplicable {
+					t.Fatal("keyset binding applied to dstack")
+				}
 				if report.AllowedFailed != 4 {
 					t.Errorf("dstack allowed failures = %d, want 4", report.AllowedFailed)
 				}
@@ -126,7 +129,7 @@ func TestVeniceDecemberReplay(t *testing.T) {
 				return
 			}
 			assertMustPass(t, report, []string{"gateway_tee_reportdata_binding", "aci_key_custody", "gateway_tee_tcb_current", "gateway_tee_tcb_not_revoked", "nvidia_payload_present"})
-			for _, name := range []string{"tee_quote_present", "tee_reportdata_binding", "cpu_gpu_chain", "build_transparency_log"} {
+			for _, name := range []string{"aci_keyset_binding", "tee_quote_present", "tee_reportdata_binding", "cpu_gpu_chain", "build_transparency_log"} {
 				if f := findFactor(t, report, name); f.Status != attestation.Fail || f.Enforced {
 					t.Errorf("missing allowed failure for %s", name)
 				}
@@ -139,8 +142,8 @@ func TestVeniceDecemberReplay(t *testing.T) {
 				}
 				return
 			}
-			if report.AllowedFailed != 16 {
-				t.Errorf("ACI allowed failures = %d, want 16", report.AllowedFailed)
+			if report.AllowedFailed != 17 {
+				t.Errorf("ACI allowed failures = %d, want 17", report.AllowedFailed)
 			}
 			assertMustPass(t, report, []string{"nvidia_signature", "nvidia_claims", "nvidia_nonce_client_bound", "nvidia_nras_verified"})
 		})

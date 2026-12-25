@@ -48,6 +48,7 @@ func TestVerifyRun_PhalaCloudCanonical_Fixture(t *testing.T) {
 	assertMustPass(t, report, []string{
 		"signing_key_present",
 		"aci_key_custody",
+		"aci_keyset_binding",
 		"gateway_tee_quote_present",
 		"gateway_tee_quote_structure",
 		"gateway_tee_cert_chain",
@@ -202,6 +203,7 @@ func TestVerifyRun_PhalaCloudRapid_Fixture(t *testing.T) {
 	assertGatewayComponents(t, report)
 	assertMustPass(t, report, []string{
 		"aci_key_custody",
+		"aci_keyset_binding",
 		"aci_session_verified",
 		"gateway_tee_measurement",
 		"gateway_tee_boot_config",

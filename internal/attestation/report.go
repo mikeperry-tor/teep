@@ -91,6 +91,7 @@ const (
 	FactorE2EECapable          = "e2ee_capable"
 	FactorE2EEUsable           = "e2ee_usable"
 	FactorACIKeyCustody        = "aci_key_custody"
+	FactorACIKeysetBinding     = "aci_keyset_binding"
 	FactorACISessionVerified   = "aci_session_verified"
 	FactorACISessionHost       = "aci_session_host_attested"
 
@@ -775,10 +776,10 @@ var TinfoilDirectDefaultAllowFail = []string{
 }
 
 // VeniceACIDefaultAllowFail is the default allow_fail list for the ACI/1
-// models of Venice: ACIDefaultAllowFail and the two NVIDIA factors that need
-// GPU evidence. Other providers that derive their ACI/1 lists from
-// ACIDefaultAllowFail keep these factors enforced.
+// models of Venice. Compatibility quotes omit the full keyset binding.
+// Some routes also omit GPU evidence.
 var VeniceACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
+	FactorACIKeysetBinding,
 	// The November Venice sample omitted GPU evidence. The December
 	// Qwen sample included it. Check both factors when evidence is
 	// available. A passing sample does not change the fleet policy.
@@ -906,6 +907,7 @@ var PhalaCloudACIDefaultAllowFail = append(
 // freshness rests on the enforced gateway_tee_reportdata_binding, and the GPU
 // evidence nonce on the enforced nvidia_nonce_client_bound.
 var NanoGPTACIDefaultAllowFail = append(slices.Clone(ACIDefaultAllowFail),
+	FactorACIKeysetBinding,
 	FactorNonceMatch,
 	FactorGWNonceMatch,
 )
@@ -921,7 +923,7 @@ var KnownFactors = []string{
 	FactorTEETCBNotRevoked, FactorNvidiaPayloadPresent, FactorNvidiaSignature, FactorNvidiaClaims,
 	FactorNvidiaClientNonce, FactorNvidiaNRAS, FactorE2EECapable, FactorE2EEUsable,
 	FactorACIKeyCustody, FactorACIBackendNamed, FactorACISessionVerified, FactorACISessionHost,
-	FactorACIReceiptVerified, FactorACIRequestTransformationVerified, FactorACIX25519Derivation, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
+	FactorACIReceiptVerified, FactorACIRequestTransformationVerified, FactorACIX25519Derivation, FactorACIKeysetBinding, FactorTLSKeyBinding, FactorCPUGPUChain, FactorNVSwitchBinding,
 	FactorMeasuredWeights, FactorBuildTransparency, FactorComponentRecognition,
 	FactorProviderSigner, FactorComponentSignature, FactorCPUIDRegistry,
 	FactorComposeBinding, FactorSigstoreVerify, FactorSigstoreCode, FactorEventLogIntegrity,
@@ -1494,7 +1496,7 @@ func authenticatedACIV21Key(in *ReportInput, factors []FactorResult) (key, keyID
 	if ks.ACIV21KeyID == "" || ks.ACIV21KeyID != in.Raw.ACIV21KeyID || subtle.ConstantTimeCompare([]byte(ks.ACIV21Key), []byte(in.Raw.ACIV21Key)) != 1 {
 		return "", ""
 	}
-	for _, name := range []string{FactorGWQuotePresent, FactorGWQuoteStructure, FactorGWCertChain, FactorGWQuoteSignature, FactorGWReportData, FactorGWEventLogIntegrity, FactorACIKeyCustody} {
+	for _, name := range []string{FactorGWQuotePresent, FactorGWQuoteStructure, FactorGWCertChain, FactorGWQuoteSignature, FactorGWReportData, FactorGWEventLogIntegrity, FactorACIKeyCustody, FactorACIKeysetBinding} {
 		if !slices.ContainsFunc(factors, func(f FactorResult) bool { return f.Name == name && f.Status == Pass }) {
 			return "", ""
 		}
@@ -1590,6 +1592,7 @@ func buildEvaluators(includeGateway bool) []evaluatorFunc {
 		evalACIReceiptVerified,
 		evalACITransformation,
 		evalACIX25519Derivation,
+		evalACIKeysetBinding,
 		// Tier 3: Supply Chain & Channel Integrity
 		evalTLSKeyBinding,
 		evalCPUGPUChain,
@@ -2373,6 +2376,27 @@ func evalE2EEUsable(in *ReportInput) []FactorResult {
 		detail = "E2EE test not attempted"
 	}
 	return factor(TierBinding, FactorE2EEUsable, Skip, detail)
+}
+
+// The canonical REPORTDATA verifier recomputes the digest of the entire
+// served keyset and checks the statement against the client nonce. A
+// compatibility quote can pass its own binding check without doing this.
+func evalACIKeysetBinding(in *ReportInput) []FactorResult {
+	const name = FactorACIKeysetBinding
+	raw := in.Raw
+	quote := in.GatewayTDX
+	switch {
+	case raw.BackendFormat != FormatACI1:
+		return factor(TierBinding, name, NotApplicable, "not ACI/1 format")
+	case !raw.ACICanonicalReport:
+		return factor(TierBinding, name, Fail, "compatibility REPORTDATA omits the workload keyset digest")
+	case raw.GatewayIntelQuote == "" || quote == nil || in.GatewaySEV != nil || quote.ParseErr != nil || quote.CertChainErr != nil || quote.SignatureErr != nil:
+		return factor(TierBinding, name, Fail, "no verified gateway TDX quote for the workload keyset")
+	case raw.ACIWorkloadKeyset == nil || raw.ACIWorkloadKeysetDigest == "" || quote.ReportDataBindingErr != nil || quote.ReportDataBindingDetail == "":
+		return factor(TierBinding, name, Fail, "gateway REPORTDATA did not verify the workload keyset digest and client nonce")
+	default:
+		return factor(TierBinding, name, Pass, "gateway quote binds the workload keyset digest and client nonce")
+	}
 }
 
 // evalACIKeyCustody checks the signing key and the applicable KMS chains.

@@ -297,6 +297,14 @@ The canonical ACI statement binds the keyset digest to the client nonce
 in the gateway quote. The Venice and NanoGPT compatibility reports bind
 only the signing key and nonce. Neither the canonical quote nor a matching
 copy of the X25519 key in a custody record proves KMS derivation.
+The [keyset binding factor](aci_gateway.md#aci-encryption-suites) describes
+what the gateway signed. A canonical keyset can pass that check while
+`aci_x25519_derivation` fails.
+
+Pinning a key from the same response could detect a later change but
+cannot authenticate the initial key. Independent operator approval
+could restrict the set of acceptable keys. Approval alone cannot prove
+that the KMS derived a key or that only the gateway holds its secret.
 
 The [X25519 role](https://github.com/Dstack-TEE/private-ai-gateway/blob/2b840d6ce5b4a842fa5a0cb8b96daf517c7662b6/src/dstack.rs#L192-L208)
 uses a separate purpose, `aci.e2ee.x25519.v1`. For canonical v2.1, teep also verifies

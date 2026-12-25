@@ -91,6 +91,57 @@ func TestCanonicalV21AuthenticatedSelection(t *testing.T) {
 	}
 }
 
+func TestCanonicalKeysetBinding(t *testing.T) {
+	raw, m := canonicalV21Fixture(t, "phalacloud_aci")
+	nonce, err := attestation.ParseNonce(m.NonceHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := attestation.VerifyTDXQuoteOffline(t.Context(), raw.GatewayIntelQuote, m.CapturedAt)
+	quote.ReportDataBindingDetail, quote.ReportDataBindingErr = StatementReportDataVerifier{}.VerifyReportData(quote.ReportData, raw, nonce)
+	ks := VerifyKeyset(raw, m.CapturedAt, GatewayPins())
+	for _, tc := range []struct {
+		name   string
+		change func(*attestation.ReportInput)
+		want   attestation.Status
+	}{
+		{"valid", nil, attestation.Pass},
+		{"missing quote", func(in *attestation.ReportInput) { in.GatewayTDX = nil }, attestation.Fail},
+		{"missing bytes", func(in *attestation.ReportInput) { in.Raw.GatewayIntelQuote = "" }, attestation.Fail},
+		{"malformed", func(in *attestation.ReportInput) { in.GatewayTDX.ParseErr = errors.New("invalid quote") }, attestation.Fail},
+		{"certificate", func(in *attestation.ReportInput) { in.GatewayTDX.CertChainErr = errors.New("invalid certificate") }, attestation.Fail},
+		{"signature", func(in *attestation.ReportInput) { in.GatewayTDX.SignatureErr = errors.New("invalid signature") }, attestation.Fail},
+		{"missing verifier", func(in *attestation.ReportInput) { in.GatewayTDX.ReportDataBindingDetail = "" }, attestation.Fail},
+		{"wrong challenge", func(in *attestation.ReportInput) {
+			in.GatewayTDX.ReportDataBindingDetail, in.GatewayTDX.ReportDataBindingErr = StatementReportDataVerifier{}.VerifyReportData(quote.ReportData, in.Raw, attestation.NewNonce())
+		}, attestation.Fail},
+		{"wrong digest", func(in *attestation.ReportInput) {
+			in.Raw.ACIWorkloadKeysetDigest = "sha256:" + strings.Repeat("0", 64)
+			in.GatewayTDX.ReportDataBindingDetail, in.GatewayTDX.ReportDataBindingErr = StatementReportDataVerifier{}.VerifyReportData(quote.ReportData, in.Raw, nonce)
+		}, attestation.Fail},
+		{"expired", func(in *attestation.ReportInput) {
+			in.ACIKeyset = VerifyKeyset(in.Raw, time.Unix(in.Raw.ACIKeysetNotAfter, 0), GatewayPins())
+		}, attestation.Pass},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, q := *raw, *quote
+			input := &attestation.ReportInput{Provider: m.Provider, Model: m.Model, Raw: &r, Nonce: nonce, GatewayNonce: nonce, GatewayTDX: &q, GatewayEventLog: r.GatewayEventLog, ACIKeyset: ks, E2EEKeyBoundByGateway: true, E2EEConfigured: true, AllowFail: attestation.PhalaCloudACIDefaultAllowFail}
+			if tc.change != nil {
+				tc.change(input)
+			}
+			report := attestation.BuildReport(input)
+			if !slices.ContainsFunc(report.Factors, func(f attestation.FactorResult) bool {
+				return f.Name == attestation.FactorACIKeysetBinding && f.Status == tc.want && f.Enforced
+			}) {
+				t.Fatalf("missing enforced binding result %v", tc.want)
+			}
+			if tc.want == attestation.Fail && (!report.Blocked() || report.ACIV21Key != "") {
+				t.Fatal("unverified keyset admitted")
+			}
+		})
+	}
+}
+
 func TestCanonicalV21CustodyRefusal(t *testing.T) {
 	raw, m := canonicalV21Fixture(t, "phalacloud_aci")
 	source := raw.ACIKeyCustody.(*aciKeyCustody)

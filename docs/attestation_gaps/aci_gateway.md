@@ -158,12 +158,24 @@ The relay responses reported `api.redpill.ai`. Clients cannot authenticate this 
 
 ### ACI encryption suites
 
-The canonical gateway quote authenticates the suite list through the
-keyset digest. Venice and NanoGPT compatibility quotes authenticate the
-signing key and client nonce only. A v2.1 entry in a compatibility report
-cannot authorize encryption to its X25519 key. The existing `aci_key_custody`
-result authenticates the secp256k1 key. It cannot establish
+[`aci_keyset_binding`](../../internal/attestation/report.go) checks whether
+a verified gateway TDX quote binds the client nonce and the digest of the
+complete workload keyset. The [canonical verifier](../../internal/provider/aci/canonical.go)
+recomputes that digest. Phala Cloud requires this factor. It covers the
+advertised encryption suites, receipt keys, TLS keys and expiration.
+It does not prove that a key is current or that the KMS derived it.
+
+Venice and NanoGPT compatibility quotes bind the secp256k1 address
+and client nonce. Both providers allow `aci_keyset_binding` to fail on
+these routes. A relay could replace an unbound key and recompute the
+advertised digest. A passing `gateway_tee_reportdata_binding` and
+`aci_key_custody` can still authenticate the secp256k1 key. Neither
+authorizes encryption to the advertised X25519 key. See
 [X25519 custody](dstack_kms_key_custody.md#aci-x25519-custody).
+
+An explicit `allow_fail` list replaces the format defaults. If it omits
+`aci_keyset_binding`, a compatibility report blocks inference and the
+standalone probe. The factor does not apply to other attestation formats.
 
 | Captured route | Keyset includes | Recorded exchange | Current encrypted use |
 | --- | --- | --- | --- |
@@ -322,9 +334,10 @@ because only two of three required peers responded.
 | `component_recognition`, `provider_signer_recognition`, `component_signature_recognition`, `sigstore_verification` | Teep extracted no model repositories, lacked signer policies for `grafana/alloy` and received HTTP 404 on a Sigstore lookup. The gateway compose binding alone cannot establish who published those images. |
 
 On replay with the current default policy, the December Qwen 2.5 report
-retains 16 allowed failures. The response schema passes. In its place
+has 17 allowed failures. The response schema passes.
 `build_transparency_log` fails because the signed image checks lack evidence
-for the unlisted gateway services. The gateway TCB and PCK checks pass.
+for the unlisted gateway services. `aci_keyset_binding` fails because the
+compatibility quote omits the keyset digest. The gateway TCB and PCK checks pass.
 The NVIDIA signature and nonce authenticate GPU evidence without binding
 the GPU to the inference host. The other four samples lack full collateral
 replays. See [Venice support](../providers/venice/venice_support.md).

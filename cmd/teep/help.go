@@ -323,8 +323,16 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorACIX25519Derivation,
 		Tier:    2,
 		Summary: "Cannot verify KMS derivation of the ACI X25519 key",
-		Description: "The quote binds the X25519 key. The KMS signs a secp256k1 counterpart. " +
+		Description: "The canonical ACI quote binds the X25519 key. The KMS signs a secp256k1 counterpart. " +
 			"The signatures do not prove that both keys derive from the same secret. Phala Cloud allows this finding by default.",
+	},
+	{
+		Name:    attestation.FactorACIKeysetBinding,
+		Tier:    2,
+		Summary: "Gateway quote does not bind the complete ACI keyset",
+		Description: "The canonical ACI/1 gateway quote must bind the digest of the complete workload keyset and the client nonce. " +
+			"Venice and NanoGPT compatibility quotes cover the secp256k1 address and nonce only. Both providers allow this failure by default on ACI routes. " +
+			"Allowing it cannot authorize an X25519 key.",
 	},
 	// Tier 3: Supply Chain & Channel Integrity
 	{
@@ -1057,7 +1065,7 @@ for a single factor.
 `)
 }
 
-// printFactorsHelp prints all 20 factors with full descriptions.
+// printFactorsHelp prints all factors with full descriptions.
 func printFactorsHelp() {
 	fmt.Print("Verification Factors\n")
 	fmt.Print(strings.Repeat("=", 20) + "\n\n")

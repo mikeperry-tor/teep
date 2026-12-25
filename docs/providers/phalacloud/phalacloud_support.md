@@ -53,9 +53,9 @@ depth; any other format, also the variants of the compatibility route
 - The gateway TDX quote is verified in the gateway tier. Its REPORTDATA is
   sha256 of the ACI/1 §3.2 statement over the workload keyset digest and the
   client nonce, followed by 32 zero bytes (`aci.StatementReportDataVerifier`,
-  `gateway_tee_reportdata_binding`, enforced). teep recomputes the keyset
-  digest from the keyset, so the quote binds every keyset field: the E2EE,
-  receipt and TLS keys and `not_after`.
+  `gateway_tee_reportdata_binding` and `aci_keyset_binding`, both enforced).
+  Teep recomputes the digest over the complete keyset. The quote covers
+  the E2EE, receipt and TLS keys and `not_after`.
 - The keyset must include exactly one v2 secp256k1 key for custody checks.
   teep rejects duplicate entries even if the first entry has an empty key.
 - The report echoes no nonce: `nonce_match` and `gateway_nonce_match` fail

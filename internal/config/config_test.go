@@ -2118,8 +2118,7 @@ func TestMergedAllowFail_TOMLOverridesFormatLayer(t *testing.T) {
 // prove the E2EE key is the gateway's KMS-issued, hardware-bound key must
 // never be waived by default — together they are the whole of what
 // authorizes E2EE for ACI/1. The NVIDIA factors stay enforced in the shared
-// ACI/1 list; only the Venice list allows them, because the Venice response
-// carries no GPU evidence.
+// ACI/1 list. Some Venice responses lack GPU evidence.
 func TestVeniceACIAllowFail_KeyBindingFactorsStayEnforced(t *testing.T) {
 	keyBinding := []string{
 		attestation.FactorACIKeyCustody,
@@ -2144,6 +2143,32 @@ func TestVeniceACIAllowFail_KeyBindingFactorsStayEnforced(t *testing.T) {
 		}
 		if !slices.Contains(attestation.VeniceACIDefaultAllowFail, name) {
 			t.Errorf("VeniceACIDefaultAllowFail does not allow %s to fail", name)
+		}
+	}
+}
+
+func TestMergedAllowFail_ACIKeysetBinding(t *testing.T) {
+	const binding = attestation.FactorACIKeysetBinding
+	for _, tc := range []struct {
+		name    string
+		format  attestation.BackendFormat
+		allowed bool
+	}{
+		{"venice", attestation.FormatACI1, true},
+		{"nanogpt", attestation.FormatACI1, true},
+		{"phalacloud", attestation.FormatACI1, false},
+		{"venice", attestation.FormatDstack, false},
+		{"nanogpt", attestation.FormatDstack, false},
+	} {
+		for _, offline := range []bool{false, true} {
+			defaults := MergedAllowFail(tc.name, tc.format, &Config{}, offline)
+			if slices.Contains(defaults, binding) != tc.allowed {
+				t.Errorf("%s %s offline=%t: wrong keyset policy", tc.name, tc.format, offline)
+			}
+			strict := &Config{ProviderAllowFail: map[string][]string{tc.name: {}}}
+			if slices.Contains(MergedAllowFail(tc.name, tc.format, strict, offline), binding) {
+				t.Errorf("%s: explicit policy lost", tc.name)
+			}
 		}
 	}
 }

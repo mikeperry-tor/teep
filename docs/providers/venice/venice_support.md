@@ -128,8 +128,11 @@ never uses this auxiliary key for chat.
 failures block requests. Dstack uses `VeniceDefaultAllowFail`, which permits
 Sigstore lookup failure in addition to the common exceptions. ACI uses
 `VeniceACIDefaultAllowFail`, which permits missing inference host evidence
-and failures of both NVIDIA signature and client nonce checks. An explicit
-`allow_fail` replaces the defaults for both formats. A matching compose
+and failures of both NVIDIA signature and client nonce checks. It also
+allows [`aci_keyset_binding`](../../attestation_gaps/aci_gateway.md#aci-encryption-suites)
+to fail. The proxy still requires the attested secp256k1 key for encryption.
+An explicit `allow_fail` replaces the defaults for both formats. Omitting
+`aci_keyset_binding` from that list blocks compatibility routes. A matching compose
 digest alone cannot authenticate the publisher or images built at runtime.
 
 The [December samples](../../plans/venice_2026-12-24/README.md) include two
@@ -155,6 +158,14 @@ The December Qwen 2.5 capture includes GPU evidence. Its signature, claims,
 client nonce and NRAS checks pass. GPU location remains unverified. Compare
 gateway identities only within the same key epoch. The November captures
 have no GPU payload. The payload check fails and the dependent checks skip.
+
+The [production client captures](../../plans/venice_2026-12-24/README.md#production-client-checks)
+include the GLM sources and Qwen GPU evidence. Both probes passed.
+Current replay reports four allowed failures for GLM and seventeen for
+Qwen, including the missing keyset binding. A successful
+text completion does not establish tool support. In the [December chat
+checks](../../plans/venice_2026-12-24/README.md#live-chat-results), GLM
+returned no tool calls and Qwen returned HTTP 400 on all tool requests.
 
 See [architecture](../../../README_ADVANCED.md), [transport and report caching](../../transport/README.md),
 [retries](../../transport/retries.md), [redirects](../../transport/redirects.md),
