@@ -8,7 +8,7 @@
 - **Scope:** Goal 1 (portable evidence preparation and reuse across NearCloud, NearDirect, Tinfoil, and PhalaCloud) and Goal 2 (operator policy evaluation, allowlist authoring/withdrawal, and `serve --autocache`). Chutes/Venice cache enablement and elevated decision classes remain deferred conditional extensions.
 - **Preserved security invariants:** Fail closed on every enforced validation failure; re-evaluate portable evidence locally under the current verifier and policy on every new admission; require fresh endpoint admission after restart; publish report, key, and transport identity atomically; never rely on ambient developer caches; preserve TLS-1.3, WebPKI, CT, and E2EE guarantees (see [AGENTS.md](../../AGENTS.md) and Sections 1–3).
 - **Owning documentation:** `docs/cache/` (`README.md`, `storage.md`, `operator-decisions.md`, `testing.md`), `docs/transport/`, affected `docs/providers/` and `docs/attestation_gaps/`, `README.md`, `README_ADVANCED.md`, `AGENTS.md`, and `.github/instructions/` (see [Section 9](#9-maintained-documentation-and-agent-discovery)).
-- **Cross-plan conflict check:** Other plans in `docs/plans/` (`mapleai_support.md`, `phalacloud-tinfoil-support.md`, `tinfoil_endpoints.md`) touch overlapping packages (`internal/verify`, `internal/proxy`, `internal/provider/phalacloud`, `internal/provider/tinfoil`). Before editing shared interfaces in `Phase 0`, `Phase 1`, `Precondition`, or adapter phases, reconcile against current `main` and any active changes in those plans so superseded types or behaviors are not reintroduced.
+- **Cross-plan conflict check:** Other plans in `docs/plans/` (`mapleai_support.md`, `phalacloud-tinfoil-support.md`, `tinfoil_endpoints.md`) touch overlapping packages (`internal/verify`, `internal/proxy`, `internal/provider/phalacloud`, `internal/provider/tinfoil`). Share the compose parser and Rekor verifier with [Venice](venice_upgrade.md) (1s and 2b). Before editing shared interfaces in `Phase 0`, `Phase 1`, `Precondition`, or adapter phases, reconcile against current `main` and any active changes in those plans so superseded types or behaviors are not reintroduced.
 
 ## Agent handoff protocol
 
@@ -198,17 +198,21 @@ session auditing (`aci_session_verified`), and per-response receipts
 session Intel PCS collateral, CT metadata, and Rekor entries for `aci.GatewayImages()`,
 while gateway PoC, session auditing, and per-response receipts remain live.
 
-Chutes and Venice are planned extensions, **blocked until each provider migrates
-to the shared HTTP/2 attestation authorization machinery** ([docs/transport/README.md](../transport/README.md)).
-This prerequisite applies to portable preload, `--update-allowlist`, and automatic
-portable export. HTTP/2 negotiation alone does not satisfy it.
+Chutes and Venice remain deferred for portable preload, `--update-allowlist`
+and automatic portable export. Each target must use the
+[shared authorization store](../transport/README.md) and meet the
+[provider requirements](#conditional-extensions-provider-enablement-and-elevated-decisions).
+HTTP/2 negotiation alone does not satisfy these conditions.
 
-Do not add adapters to legacy report/key caches, parallel admission paths, or
-provider-specific cache lifetimes to enable either provider early. Their migrations
-are separate prerequisite work and must not delay the initial cache implementation.
-After migration, enable only capabilities supported by the common interfaces and
-provider evidence. Until then, reject cache targets for these providers with a clear
-migration-required diagnostic; do not silently omit targets from a multi-provider run.
+Chutes still needs transport migration.
+[Encrypted Venice](../providers/venice/venice_support.md#discovery-and-verification)
+already shares one authorization across chat and Explore. With `e2ee = false`,
+Venice uses the report cache. Neither mode supports portable caching.
+
+Reject unsupported targets explicitly, including in multi-provider runs.
+Identify the missing prerequisite for each target. Do not add adapters to
+report or key caches, parallel admission paths or provider-specific cache
+lifetimes. Keep this work separate from initial cache implementation.
 
 NanoGPT (`nanogpt`) remains outside the shared authorization store and is not
 planned for cache support or migration under this work. Reject NanoGPT cache targets
@@ -531,12 +535,9 @@ Keep the trust boundary explicit by artifact class:
   VCEK/signing chains, Sigstore DSSE bundles with certificate SAN tag matching,
   Rekor SETs and full DSSE statements whose `subject[].digest` matches the
   component digest, and TUF metadata): independently re-verified cryptographically
-  under the current verifier on load. File-sourced Rekor inclusion proofs carry no
-  checkpoint assurance until [#167](https://github.com/13rac1/teep/issues/167) is
-  fixed.
-- **Trusted through the deployment path** (NVIDIA JWKS, Google CT log list, Rekor
-  index digest-to-entry associations where a Rekor `dsse` v0.0.1 entry lacks the
-  full in-toto statement—including `NoDSSE` components—and operator decisions in
+  under the current verifier on load. Require the same authenticated checkpoint,
+  inclusion, signer and signed subject verification as for live acquisition.
+- **Trusted through the deployment path** (NVIDIA JWKS, Google CT log list and operator decisions in
   `--policy-file`): authenticated at acquisition time via TLS or operator authoring
   and trusted through the operator's deployment path. They remain subject to
   freshness/TTL and key-rotation refresh rules; do not import untrusted third-party
@@ -771,13 +772,13 @@ requires fresh evaluation of its evidence coverage and enforcement policy.
 | Tinfoil direct / V3 (disabled; reference format) | Raw model release DSSE bundles, hardware references, eligible CPU collateral | Applicable model software/measurement decisions | Provider currently disabled on `main` (PR #203); format preserved as reference for future direct or gateway-embedded backend attestation (see Section 1). |
 | Tinfoil cloud / V3 | Router release and applicable CPU collateral; no independent backend software result | Gateway-scoped decisions | Existing router-scoped runtime path; do not infer backend attestation. |
 | PhalaCloud / ACI/1 | Gateway and session Intel PCS CPU collateral, CT metadata, and Rekor entries for `aci.GatewayImages()` | Gateway-scoped measurement/compose decisions | Already uses the shared HTTP/2 SPKI-pinned transport and authorization store (`UsesTLSBinding = true`); gateway PoC, `aci_session_verified`, and `aci_receipt_verified` remain live checks. |
-| Venice / dstack | Model compose/image evidence actually supplied and eligible Intel collateral | Applicable model-tier inventory classes | Blocked on shared authorization migration; all listed cache capabilities are post-migration candidates. |
-| Venice / ACI/1 | Gateway compose/digests, eligible Intel collateral, original keyset/custody material for scoped local verification | Gateway software/measurement classes plus separately scoped KMS-root and application-ID candidates | Blocked on shared authorization migration. No inferred model CPU/software evidence or automatic router-wide sharing; persistence requires separate eligibility. |
+| Venice / dstack | Model compose/image evidence actually supplied and eligible Intel collateral | Applicable model-tier inventory classes | Portable reuse remains deferred for both modes. |
+| Venice / ACI/1 | Gateway compose/digests, eligible Intel collateral, original keyset/custody material for scoped local verification | Gateway software/measurement classes plus separately scoped KMS-root and application-ID candidates | Portable reuse remains deferred for both modes. No inferred model CPU/software evidence or automatic router-wide sharing; persistence requires separate eligibility. |
 | Chutes / sek8s | Eligible Intel collateral and original authenticated measurement evidence; no client-verifiable image provenance assumed | Exact MRTD/MRSEAM decisions and other independently eligible measurement classes | Blocked on shared authorization migration, including instance/key scope and single-use nonce separation. |
 | NanoGPT | Not planned | Not planned | Outside shared authorization store; no migration planned under this work. |
 
-Chutes and Venice entries describe post-migration candidates, not initial support.
-Their separate migrations must satisfy the prerequisites below. Model-catalog
+Chutes and Venice entries describe deferred capabilities.
+Each target must meet the prerequisites below. Model-catalog
 maintenance is not part of cache implementation.
 Implement capabilities through the shared admission interfaces; do not duplicate
 verification per provider or force an E2EE-only provider into a TLS-SPKI contract
@@ -989,9 +990,9 @@ no compose/component supply-chain surface for client image verification; do not
 invent image-signature results or promise image retrieval savings. No integration
 with its legacy report/key caches is permitted for early cache support.
 
-### Venice support after transport migration
+### Venice portable cache prerequisites
 
-Venice portable input preload is planned after migration, separately for dstack and ACI/1.
+Assess portable preload separately for Venice dstack and ACI/1.
 Its [parser](../../internal/provider/aci/aci.go),
 [policy](../../internal/provider/venice/policy.go),
 [key-custody verifier](../../internal/provider/aci/keyset.go), and
@@ -1029,10 +1030,11 @@ Relayed GPU signatures and nonce checks do not establish CPU/GPU colocation, bac
 software identity, or encryption to an attested model host. Keep NRAS and other
 report-bound operations under their actual admission rules.
 
-A separate Venice migration must define authorization scope, E2EE identity/custody
-lifetime, keyset admission conditions, conditional invalidation, and connection
-requirements before enabling any cache capability. Use the shared runtime path;
-do not preserve a parallel generic-cache integration for portable preload. Similar
+Preserve [authorization selection](../../internal/provider/provider.go) and the
+[authorization store](../../internal/proxy/authorization.go) rules for key
+lifetime, keyset admission, conditional invalidation and connection reuse.
+Do not enable preload for the E2EE opt-out through the report cache. That
+path must first meet the same shared authorization requirements. Similar
 captured gateway keys across models are not sufficient to enable router-wide reuse.
 
 ### Required checks and diagnostic retrieval
@@ -1050,12 +1052,20 @@ no required transparency query. Keep all expected signed components in the requi
 work set and preserve ACI/1's separate absence of model evidence. Evaluate factors
 from typed component coverage, not a fabricated successful Rekor index response.
 Regression tests must compare enforced outcomes and preserved gaps before/after this
-change. Signed components reuse complete verified Rekor entry bytes and proofs; where a
-Rekor entry includes the full DSSE statement, re-verify `subject[].digest` against
-the component digest. Where a Rekor `dsse` v0.0.1 entry omits the statement (including `NoDSSE`
-components), the cached digest-to-entry association is trusted through the
-deployment path per Section 2d, and file-sourced inclusion proofs carry no
-checkpoint assurance until [#167](https://github.com/13rac1/teep/issues/167) is fixed.
+change. A cached digest-to-entry association can locate candidate evidence only.
+The deployment path cannot prove which subject a signer signed. This supersedes
+the proposal to trust that association when the entry omits the statement.
+
+For each required signed component, run the live verifier on the original
+evidence under the current repository and tier policy. Verify the SET, checkpoint,
+inclusion and signer for the same entry. For DSSE retain the complete original
+envelope, check both recorded hashes, verify the signature and match the signed
+subject digest. For a signed parent index also verify its bytes and the child
+platform membership. Neither `NoDSSE` nor a search result supplies missing proof.
+Keep compose-only results separate. Test equal outcomes on live acquisition,
+replay and cache import after restart, including missing envelopes, substituted
+entries, untrusted checkpoints and wrong subjects. Require zero publication of
+an authorization on enforced failure.
 
 Classify each supply-chain retrieval by the production check it serves. The current
 merged-digest path can perform Rekor index/provenance requests even for compose-only
@@ -1070,7 +1080,7 @@ If an enforced diagnostic factor still requires a query, retain that request and
 revise the budget until its complete reusable evidence has a defined contract.
 Apply the same behavior to cache preparation, serving, and verification, with their
 specified completion differences. Venice's budget is conditional on this work and
-its shared-runtime migration; the compose-only example promises no image signatures.
+the portable cache prerequisites. The compose-only example promises no image signatures.
 
 ### 4a. Release and image binding
 
@@ -1159,7 +1169,7 @@ redirects where allowed, and HTTP/HTTPS proxy paths before asserting complete co
 The following is a source-derived request inventory, not a measured benchmark.
 Counts describe successful first-attempt paths; dependencies, input size, cache
 state, early failures, and retries can change totals. Chutes and Venice targets
-apply only after their migration prerequisites are met.
+apply only after their provider prerequisites are met.
 
 | Request group | Current source-derived work | Prepared-cache target |
 | --- | --- | --- |
@@ -1224,12 +1234,12 @@ verifiers, TLS test servers, valid captured/signed evidence, and counters around
 all outbound clients. For `nearcloud`, `neardirect`, `tinfoil_v3_cloud`,
 `phalacloud`, and the preserved `tinfoil_v3_direct` reference format, record the
 baseline and proposed counts for every scenario.
-Add Chutes and both Venice formats only when their migrations permit cache support.
+Add Chutes and both Venice formats only when they meet the provider prerequisites.
 Include both CPU evidence types where supported and multi-model/router sharing.
 Keep deterministic Tinfoil direct scenarios in this suite. Defer its live
 measurements under the Section 1 prerequisite, then run them against fixed
 endpoints; continue Tinfoil cloud live measurements independently.
-Mark all pre-migration Chutes/Venice cache scenarios blocked, not zero-call successes.
+Mark unsupported Chutes and Venice cache scenarios as blocked. Do not count them as zero-call successes.
 For Chutes, cover nonce exhaustion/expiry, concurrent nonce consumption, same-key
 reuse, new instance/key admission, and independent model activity. Exercise dstack and ACI/1 concurrently at the same Venice
 origin, including a model changing response format; no cached model result may
@@ -1300,7 +1310,7 @@ it does not imply that unavailable backend evidence becomes authenticated.
 | Tinfoil cloud: fixed SEV router, no backend GPU evidence (keeps 1 `/releases/latest` check for live-policy parity) | 3 + CT + TUF requests | 2 |
 | PhalaCloud: ACI/1 gateway (`UsesTLSBinding = true`), gateway PoC, Rekor for `aci.GatewayImages()`, gateway/session Intel collateral, live session/receipt checks | Gateway/session Intel collateral + Rekor + live attestation/PoC/session/receipt requests | Live attestation, gateway PoC, and session/receipt requests only (0 Intel collateral / CT / Rekor) |
 | Tinfoil direct (disabled; reference format): CPU/release and transport test layers only | Measure groups exercised by each test layer; live admission deferred while disabled | Zero requests to eligible prepared groups (reference format only) |
-| Venice ACI/1 after migration: selected model, gateway TDX and relayed GPU | 13 + CT + any required diagnostic image requests | 8, conditional on diagnostic-query work |
+| Venice ACI/1 with portable caching: selected model, gateway TDX and relayed GPU | 13 + CT + any required diagnostic image requests | 8, conditional on diagnostic-query work |
 
 Software-only preload always evaluates retained signatures with current trust
 material. Cold Sigstore/TUF stores therefore add TUF retrievals for Tinfoil on both
@@ -1563,8 +1573,8 @@ with the original clients and portable artifact unavailable.
 
 ### Mixed-provider verification and deployment
 
-Cache-aware verification is a post-migration cache-enablement requirement for Chutes and Venice.
-Until migration, these providers use ordinary live verification without portable
+Chutes and Venice require cache-aware verification before enablement.
+Until then, these providers use ordinary live verification without portable
 preload. Validate the selected artifact, then determine applicability from each
 target's policy and implemented capabilities, independently of whether the path
 came from a flag, environment, configuration, or implicit default. Unrelated policy
@@ -1660,7 +1670,7 @@ a valid committed file. Never claim that asynchronous enqueueing guarantees dura
 Automatic export contains portable evidence and accepted TUF state only.
 Never serialize TLS connections, session tickets, inference data, ephemeral secrets,
 or consumable Chutes request nonces. Chutes and Venice remain blocked until their
-shared runtime migrations; NanoGPT remains outside scope. Apply the
+provider prerequisites are met. NanoGPT remains outside scope. Apply the
 same provider eligibility checks to automatic export as to explicit cache targets.
 
 ### 5a. Allowlist inventory
@@ -1749,7 +1759,7 @@ broader inventory above does not enable additional classes:
 | Tinfoil OIDC signer recognition | Exact repository/tier, issuer, and workflow identity after Phase 9 separates bundle authentication from expected-identity comparison. Required certificate-chain, signature, transparency, artifact, and measurement bindings must independently pass. |
 | NEAR OIDC signer recognition or raw-key fingerprint TOFU | Deferred pending separate production verification of the missing chain or key-possession prerequisite. Neither parsing OIDC fields nor verifying a Rekor entry supplies it. |
 | New image/compose version already accepted by policy | Ordinary caching; no decision is created. No new expected-digest policy is introduced. |
-| Other measurement mechanisms and elevated inventory classes | Deferred until their exact evaluator and prerequisites are implemented separately. Chutes and Venice also require their stated transport migrations. |
+| Other measurement mechanisms and elevated inventory classes | Deferred until their exact evaluator and prerequisites are implemented separately. Chutes and Venice also require the stated provider prerequisites. |
 
 Before authoring candidates, classify each as implemented ordinary, existing-policy
 accepted, elevated/deferred, or unsupported. Preserve all base failures, prerequisite
@@ -2539,8 +2549,8 @@ Use the same typed records with these differences; do not duplicate the schema.
 | Tinfoil direct (disabled; reference format) | Retain a complete release set: code and, for TDX, hardware-reference components with authenticated measurement relationships. `sigstore_trust_material.inputs` includes `root_chain`, `timestamp`, `snapshot`, `targets`, optional named delegations, and `trusted_root`; each refers to original bytes. Include applicable CPU collateral and TUF `trust_state`. |
 | Tinfoil cloud | Retain the SEV router release, matching VCEK, and Sigstore/TUF inputs. Embedded AMD signing chains are verifier-owned. Do not add backend software/GPU claims. |
 | PhalaCloud ACI/1 | Retain gateway and per-session Intel PCS CPU collateral (`session_audit.go`), CT metadata, and Rekor entries for `aci.GatewayImages()` (`checkSigstore`). Fresh gateway attestation, gateway Proof of Cloud (`verifyGatewayTDX`), live `aci_session_verified`, and per-response `aci_receipt_verified` checks remain outside the portable file. |
-| Venice ACI/1, after migration | Retain gateway compose/components and supported custody/keyset inputs. Current compose-only policy grants no image-signature success; absent model evidence stays absent. |
-| Venice dstack / Chutes, after migration | Use only independently supported evidence kinds and scopes from the capability table. Chutes consumable request nonces are never portable. |
+| Venice ACI/1, after enablement | Retain gateway compose/components and supported custody/keyset inputs. Current compose-only policy grants no image-signature success; absent model evidence stays absent. |
+| Venice dstack / Chutes, after enablement | Use only independently supported evidence kinds and scopes from the capability table. Chutes consumable request nonces are never portable. |
 
 Identical subjects can serve several consumers. Evidence has no inherited provider
 approval; the current evaluator computes each consumer's checks, decisions, and
@@ -3020,10 +3030,12 @@ must fail without an inference probe. Preserve deferred remote usability separat
 This is a current-code verification precondition (tracked in [#165](https://github.com/13rac1/teep/issues/165)
 before portable software caching), not a cache-specific feature. It must be merged
 before Phase 2 and Phase 3 so portable records do not persist regex-membership gaps.
-General independent Fulcio-chain verification ([#164](https://github.com/13rac1/teep/issues/164))
-and Rekor signed-checkpoint verification ([#167](https://github.com/13rac1/teep/issues/167))
-for NEAR Rekor entries are likewise tracked as separate precondition issues outside
-this cache plan.
+Independent Fulcio-chain verification ([#164](https://github.com/13rac1/teep/issues/164)),
+Rekor signed-checkpoint verification ([#167](https://github.com/13rac1/teep/issues/167)),
+and repository-specific entry selection ([#277](https://github.com/13rac1/teep/issues/277))
+must land before portable Rekor support. Reuse the shared verifier from
+[Venice Phase 2b](venice_upgrade.md#phase-2--shared-verification-and-aci-e2ee).
+Until then, keep dependent portable work blocked.
 
 Replace regex membership extraction with the bounded production component parser
 specified in Section 2b-i. Update existing live callers together (independently
@@ -3573,7 +3585,7 @@ usable, does not claim persistence, and cannot revive removed decisions or repla
 
 ### Conditional extensions: provider enablement and elevated decisions
 
-For Chutes and Venice, complete separate transport migrations before cache enablement.
+For Chutes and Venice, verify the shared authorization requirements for each mode before cache enablement.
 Require immutable routes, atomic report/key publication, shared bounded verification,
 generation-safe invalidation, and concurrent acquisition through the common interfaces.
 Ordinary live `verify` must use shared admission services. Test actual HTTP/2 negotiation
@@ -3581,7 +3593,7 @@ and multiplexing under production TLS/CT; streaming success is insufficient. Mig
 is tested with live-populated state and does not depend on disk support. No phase may
 add a legacy-cache adapter to work around an incomplete migration.
 
-After each migration and applicable core phases, use a separate provider-enablement
+After the transport prerequisites and applicable core phases, use a separate provider-enablement
 commit with explicit capabilities and full live/preload equivalence. Venice covers both
 dstack and ACI/1, format changes, independent gateway/model scopes, weaker compose
 provenance, unbound metadata, custody/app-ID/KMS failures, and expired keysets. Extend
@@ -3637,11 +3649,11 @@ Keep provider-specific routing, gateway/backend boundaries, evidence limitations
 and public-key semantics in the provider references. Those documents link to the
 shared cache and transport contracts and identify provider-specific applicability.
 Cache examples illustrate these differences without creating independent provider
-specifications. Create `docs/providers/venice/venice_support.md` for both dstack and
+specifications. Update the [Venice guide](../providers/venice/venice_support.md) for both dstack and
 ACI/1, including configuration, endpoints, routing, evidence, gateway/backend trust
 boundaries, E2EE/custody, supply-chain provenance, factor exemptions, cache capability
 matrix, and tests. Link it from the cache entry point and retain a link to the
-[ACI gateway gap analysis](../attestation_gaps/aci_gateway.md). Do not describe unimplemented decision classes as supported behavior. Create `docs/providers/chutes/chutes_support.md` with the same
+[ACI gateway gap analysis](../attestation_gaps/aci_gateway.md). Do not describe unimplemented decision classes as supported behavior. Update the [Chutes guide](../providers/chutes/chutes_support.md) with the same
 coverage, plus chute/instance routing, ML-KEM key binding, consumable nonce ownership,
 measurement decisions, and the lack of client image-provenance evidence. Link its
 [sek8s gap analysis](../attestation_gaps/sek8s_integrity.md). Both references must
