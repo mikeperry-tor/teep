@@ -9,7 +9,6 @@ import (
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/provider"
-	"github.com/13rac1/teep/internal/tlsct"
 )
 
 // Close cancels shared verification, closes idle inference connections, and
@@ -106,11 +105,8 @@ func (s *Server) loadAuthorization(ctx context.Context, prov *provider.Provider,
 			return authorizationVerification{}, err
 		}
 		recordFailure := func(action string, err error) {
-			if verifyCtx.Err() != nil {
-				return
-			}
 			var ttl time.Duration
-			if !errors.Is(err, tlsct.ErrConnectionCapacity) {
+			if shouldRecordCooldown(verifyCtx, err) {
 				ttl = s.recordAuthorizationCooldown(key, scoped.AttestationCooldown(err))
 			}
 			slog.WarnContext(verifyCtx, "route attestation failed", "provider", key.ProviderName(), "model", key.Model(), "action", action, "ttl", ttl, "err", err)
