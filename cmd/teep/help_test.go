@@ -355,3 +355,69 @@ func TestCoreTCBHelp(t *testing.T) {
 		}
 	}
 }
+
+// Keep the shared factor contracts in the CLI and reference together.
+// The reference can append provider links and policy notes.
+func TestSharedFactorReference(t *testing.T) {
+	doc, err := os.ReadFile("../../README_ADVANCED.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make(map[string]string)
+	for line := range strings.SplitSeq(string(doc), "\n") {
+		fields := strings.Split(line, " | ")
+		if len(fields) == 3 && strings.HasPrefix(fields[1], "`") {
+			rows[strings.Trim(fields[1], "`")] = strings.TrimSuffix(fields[2], " |")
+		}
+	}
+	for _, name := range []string{
+		attestation.FactorTEEQuotePresent, attestation.FactorTEEQuoteStructure, attestation.FactorTEECertChain,
+		attestation.FactorTEEQuoteSignature, attestation.FactorTEEDebugDisabled,
+		attestation.FactorTEEMeasurement, attestation.FactorTEEHardwareConfig,
+		attestation.FactorNonceMatch, attestation.FactorCMQuote, attestation.FactorCMTCB,
+		attestation.FactorCMActions, attestation.FactorGWNonceMatch, attestation.FactorGWQuotePresent,
+		attestation.FactorGWQuoteStructure, attestation.FactorGWCertChain, attestation.FactorGWQuoteSignature,
+		attestation.FactorGWDebugDisabled, attestation.FactorGWMeasurement, attestation.FactorGWHardwareConfig,
+		attestation.FactorGWReportData,
+	} {
+		f, ok := findFactorByName(name)
+		if !ok || f.Description == "" || !strings.HasPrefix(rows[name], f.Description) {
+			t.Errorf("factor reference and CLI disagree about %s", name)
+		}
+	}
+}
+
+func TestSharedGatewayHelp(t *testing.T) {
+	for name, terms := range map[string][]string{
+		attestation.FactorCMQuote:      {"Venice dstack", "NEAR", "nonce"},
+		attestation.FactorCMTCB:        {"Venice dstack", "NEAR", "UpToDate"},
+		attestation.FactorCMActions:    {"Venice dstack enforces", "NearDirect and NearCloud allow", "fork"},
+		attestation.FactorGWReportData: {"NEAR Cloud", "Venice", "NanoGPT", "secp256k1", "Phala Cloud", "keyset digest", "Tinfoil Cloud", "HPKE"},
+		attestation.FactorNonceMatch:   {"Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
+		attestation.FactorGWNonceMatch: {"model and gateway echoes of one client nonce", "Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
+	} {
+		f, ok := findFactorByName(name)
+		for _, term := range terms {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", name, term)
+			}
+		}
+	}
+	tiers := strings.Join(strings.Fields(captureStdout(t, printTiersHelp)), " ")
+	for _, term := range []string{"Venice, NanoGPT and Phala Cloud", "AMD SEV-SNP", "Gateway REPORTDATA binds the client nonce and route evidence"} {
+		if !strings.Contains(tiers, term) {
+			t.Errorf("tier help omits %s", term)
+		}
+	}
+}
+
+func TestQuotePlatformHelp(t *testing.T) {
+	for _, name := range []string{attestation.FactorTEEQuoteStructure, attestation.FactorGWQuoteStructure} {
+		f, ok := findFactorByName(name)
+		for _, term := range []string{"QuoteV4", "QuoteV5", "SEV-SNP"} {
+			if !ok || !strings.Contains(f.Description, term) {
+				t.Errorf("%s omits %s", name, term)
+			}
+		}
+	}
+}
