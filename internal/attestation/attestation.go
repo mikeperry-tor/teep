@@ -475,9 +475,14 @@ func (c *Cache) Models() []CacheInfo {
 // requests when attestation has recently failed. Entries expire after TTL.
 type NegativeCache struct {
 	mu            sync.RWMutex
-	entries       map[cacheKey]time.Time
+	entries       map[cacheKey]negativeEntry
 	ttl           time.Duration
 	lastEvictWarn time.Time
+}
+
+type negativeEntry struct {
+	recordedAt time.Time
+	label      string
 }
 
 // NegativeCacheInfo describes an active negative-cache entry.
@@ -503,7 +508,7 @@ type NegativeCacheRecord struct {
 // NewNegativeCache returns a NegativeCache with the specified TTL.
 func NewNegativeCache(ttl time.Duration) *NegativeCache {
 	return &NegativeCache{
-		entries: make(map[cacheKey]time.Time),
+		entries: make(map[cacheKey]negativeEntry),
 		ttl:     ttl,
 	}
 }
@@ -513,27 +518,27 @@ func NewNegativeCache(ttl time.Duration) *NegativeCache {
 func (c *NegativeCache) IsBlocked(provider, model string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	t, ok := c.entries[cacheKey{provider, model}]
-	return ok && time.Since(t) < c.ttl
+	entry, ok := c.entries[cacheKey{provider, model}]
+	return ok && time.Since(entry.recordedAt) < c.ttl
 }
 
 // ActiveInfo returns metadata for an active negative-cache entry.
 func (c *NegativeCache) ActiveInfo(provider, model string) (NegativeCacheInfo, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	t, ok := c.entries[cacheKey{provider, model}]
+	entry, ok := c.entries[cacheKey{provider, model}]
 	if !ok {
 		return NegativeCacheInfo{}, false
 	}
 	now := time.Now()
-	age := now.Sub(t)
+	age := now.Sub(entry.recordedAt)
 	if age >= c.ttl {
 		return NegativeCacheInfo{}, false
 	}
 	return NegativeCacheInfo{
 		Provider:   provider,
-		Model:      model,
-		RecordedAt: t,
+		Model:      entry.label,
+		RecordedAt: entry.recordedAt,
 		Age:        age,
 		TTL:        c.ttl,
 		Remaining:  c.ttl - age,
@@ -543,16 +548,21 @@ func (c *NegativeCache) ActiveInfo(provider, model string) (NegativeCacheInfo, b
 // Record records an attestation failure for the given provider and model and
 // returns stable metadata for the recorded entry.
 func (c *NegativeCache) Record(provider, model string) NegativeCacheRecord {
+	return c.RecordScope(provider, model, model)
+}
+
+// RecordScope keeps the display label separate from the exact lookup key.
+func (c *NegativeCache) RecordScope(provider, identity, label string) NegativeCacheRecord {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := cacheKey{provider, model}
+	key := cacheKey{provider, identity}
 	recordedAt := time.Now()
 	// Only evict when inserting a new key that would exceed the cap.
 	// Updates to existing keys don't grow the map.
 	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxCacheEntries {
 		sizeBefore := len(c.entries)
-		for k, t := range c.entries {
-			if recordedAt.Sub(t) > c.ttl {
+		for k, entry := range c.entries {
+			if recordedAt.Sub(entry.recordedAt) > c.ttl {
 				delete(c.entries, k)
 			}
 		}
@@ -561,10 +571,10 @@ func (c *NegativeCache) Record(provider, model string) NegativeCacheRecord {
 		if len(c.entries) >= maxCacheEntries {
 			var oldestKey cacheKey
 			var oldestTime time.Time
-			for k, t := range c.entries {
-				if oldestTime.IsZero() || t.Before(oldestTime) {
+			for k, entry := range c.entries {
+				if oldestTime.IsZero() || entry.recordedAt.Before(oldestTime) {
 					oldestKey = k
-					oldestTime = t
+					oldestTime = entry.recordedAt
 				}
 			}
 			if !oldestTime.IsZero() {
@@ -580,10 +590,10 @@ func (c *NegativeCache) Record(provider, model string) NegativeCacheRecord {
 			c.lastEvictWarn = recordedAt
 		}
 	}
-	c.entries[key] = recordedAt
+	c.entries[key] = negativeEntry{recordedAt: recordedAt, label: label}
 	return NegativeCacheRecord{
 		Provider:   provider,
-		Model:      model,
+		Model:      label,
 		RecordedAt: recordedAt,
 		TTL:        c.ttl,
 	}
@@ -611,12 +621,12 @@ func (c *NegativeCache) Blocked() []BlockedEntry {
 	defer c.mu.RUnlock()
 	now := time.Now()
 	var out []BlockedEntry
-	for k, t := range c.entries {
-		if now.Sub(t) < c.ttl {
+	for k, entry := range c.entries {
+		if now.Sub(entry.recordedAt) < c.ttl {
 			out = append(out, BlockedEntry{
 				Provider:  k.provider,
-				Model:     k.model,
-				ExpiresAt: t.Add(c.ttl),
+				Model:     entry.label,
+				ExpiresAt: entry.recordedAt.Add(c.ttl),
 			})
 		}
 	}
