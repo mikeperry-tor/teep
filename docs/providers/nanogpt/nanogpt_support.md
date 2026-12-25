@@ -129,6 +129,11 @@ For an ACI/1 response:
 
 ## TLS and E2EE
 
+The standalone ACI probe sends its encrypted test request only after
+teep evaluates the report policy, verifies the gateway key binding and
+custody, and checks keyset expiry and GPU admission. An enforced failure
+prevents the probe even when the server has an API key.
+
 E2EE is off by default for NanoGPT. Without it, teep sends the whole
 request in plaintext over TLS to `nano-gpt.com`: NanoGPT's servers, which no
 attestation covers, read the prompt, and so does whatever NanoGPT forwards

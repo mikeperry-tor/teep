@@ -219,8 +219,9 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	ev := evidenceVerifier{opts: opts, nonce: nonce, client: client, tdx: verifier, sev: sevVerifier,
 		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline),
 		gatewaySources: attestation.NewGatewaySources(ctx.Done(), client, opts.Offline)}
+	pending := opts.pendingVeniceProbe() || opts.pendingGatewayProbe()
 	report, nrasResult := ev.report(ctx, raw, func() *attestation.E2EETestResult {
-		if opts.pendingVeniceProbe() {
+		if pending {
 			return nil
 		}
 		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
@@ -235,8 +236,12 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 		return verificationOutcome{}, err
 	}
 
-	if opts.pendingVeniceProbe() {
-		e2eeResult = runVeniceProbe(ctx, opts, *route, raw, report, admission)
+	if pending {
+		if opts.pendingVeniceProbe() {
+			e2eeResult = runVeniceProbe(ctx, opts, *route, raw, report, admission)
+		} else {
+			e2eeResult = runGatewayProbe(ctx, opts, raw, report, admission)
+		}
 		e2eeResult.KeyType = raw.E2EEKeyType()
 		report.FinalizeE2EEProbe(e2eeResult)
 	}
@@ -386,7 +391,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         ev.opts.usesAuthorization() && ev.opts.deferEncryptionCheck(),
+		E2EEConfigured:         ev.opts.usesAuthorization() && ev.opts.deferEncryptionCheck() || ev.opts.pendingGatewayProbe(),
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),

@@ -17,7 +17,31 @@ func (o *Options) usesAuthorization() bool {
 
 // The standalone diagnostic always encrypts, even when proxy E2EE is off.
 func (o *Options) pendingVeniceProbe() bool {
-	return o.usesAuthorization() && !o.prov.UsesTLSBinding && !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
+	return o.usesAuthorization() && !o.prov.UsesTLSBinding && o.liveKeyProbe()
+}
+
+func (o *Options) liveKeyProbe() bool {
+	return !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
+}
+
+func (o *Options) pendingGatewayProbe() bool {
+	return !o.usesAuthorization() && o.prov.E2EETest == provider.E2EETestACIv2 && o.liveKeyProbe()
+}
+
+func runGatewayProbe(ctx context.Context, o *Options, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
+	now := o.VerificationTime
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if raw.BackendFormat != attestation.FormatACI1 || raw.ACICanonicalReport {
+		slog.WarnContext(ctx, "ACI probe requires compatibility evidence")
+		return &attestation.E2EETestResult{Detail: "ACI probe requires compatibility evidence"}
+	}
+	if err := checkProbeKey(raw, report, admission, now); err != nil {
+		slog.WarnContext(ctx, "ACI E2EE probe refused", "reason", err)
+		return &attestation.E2EETestResult{Detail: err.Error()}
+	}
+	return evidenceE2EEOutcome(ctx, o, raw)
 }
 
 func runVeniceProbe(ctx context.Context, o *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
@@ -45,11 +69,15 @@ func probeVeniceKey(ctx context.Context, o *Options, route provider.ResolvedRout
 }
 
 func checkVeniceProbe(model string, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime, now time.Time) error {
-	if report.Blocked() {
-		return errors.New("E2EE probe skipped because verification failed")
-	}
 	if model == "" || raw.Model != model || report.Model != model {
 		return errors.New("E2EE probe model mismatch")
+	}
+	return checkProbeKey(raw, report, admission, now)
+}
+
+func checkProbeKey(raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime, now time.Time) error {
+	if report.Blocked() {
+		return errors.New("E2EE probe skipped because verification failed")
 	}
 	if raw.SigningKey == "" || !report.ReportDataBindingPassed() {
 		return errors.New("E2EE probe needs an attested key")
