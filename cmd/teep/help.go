@@ -253,7 +253,9 @@ var factorRegistry = []factorInfo{
 		Summary: "ACI/1 key custody chain verified to an accepted KMS root",
 		Description: "Checks the workload keyset digest, signing key membership " +
 			"and expiry within 365 days. Verifies the KMS signature chains " +
-			"against accepted roots and the measured application ID. For v2.1 " +
+			"against accepted roots and the measured application ID. On compatibility " +
+			"routes, allow_fail permits an unlisted root and application pair " +
+			"only for a quote-bound secp256k1 key. For v2.1 " +
 			"the second chain covers a secp256k1 counterpart. See " +
 			"aci_x25519_derivation for the missing link to the X25519 key.",
 	},

@@ -133,8 +133,10 @@ For an ACI/1 response:
 ## TLS and E2EE
 
 The standalone ACI probe sends its encrypted test request only after
-teep evaluates the report policy, verifies the gateway key binding and
-custody, and checks keyset expiry and GPU admission. An enforced failure
+teep evaluates the report policy, verifies the gateway key binding,
+and checks custody, keyset expiry and GPU admission. `verify` and `serve` enforce
+custody by default and support the same [KMS identity exception](../../attestation_gaps/aci_gateway.md#aci-encryption-suites).
+An enforced failure
 prevents the probe even when the server has an API key.
 
 E2EE is off by default for NanoGPT. Without it, teep sends the whole

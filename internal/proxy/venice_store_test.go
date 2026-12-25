@@ -42,6 +42,7 @@ func veniceStoreServer(t *testing.T, origin string, format attestation.BackendFo
 	if format == attestation.FormatACI1 {
 		report.ACIKeysetNotAfter = time.Now().Add(time.Hour).Unix()
 		report.ACICompatibility = true
+		report.Factors = append(report.Factors, attestation.FactorResult{Name: attestation.FactorACIKeyCustody, Status: attestation.Pass, Enforced: true})
 		for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
 			report.Factors = append(report.Factors, attestation.FactorResult{Name: name, Status: attestation.Skip})
 		}

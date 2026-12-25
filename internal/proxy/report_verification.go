@@ -333,7 +333,12 @@ func (s *Server) publishReport(ctx context.Context, prov *provider.Provider, ups
 		}
 		return 0, fmt.Errorf("the ACI/1 keyset not_after %d passed before publication", report.ACIKeysetNotAfter)
 	}
-	if passed && report.ReportDataBindingPassed() && raw.SigningKey != "" {
+	custodyErr := report.ValidateCompatibilityKey()
+	if passed && prov.E2EE && custodyErr != nil {
+		slog.WarnContext(ctx, "ACI compatibility key refused", "provider", prov.Name, "model", upstreamModel, "err", custodyErr)
+		return 0, custodyErr
+	}
+	if passed && custodyErr == nil && report.ReportDataBindingPassed() && raw.SigningKey != "" {
 		if prev, ok := s.signingKeyCache.Get(key.provider, key.model); ok && subtle.ConstantTimeCompare([]byte(prev), []byte(raw.SigningKey)) == 0 {
 			slog.WarnContext(ctx, "signing key rotated (VM restart?)", "provider", prov.Name, "model", upstreamModel)
 		}

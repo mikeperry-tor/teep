@@ -173,6 +173,33 @@ advertised digest. A passing `gateway_tee_reportdata_binding` and
 authorizes encryption to the advertised X25519 key. See
 [X25519 custody](dstack_kms_key_custody.md#aci-x25519-custody).
 
+On these compatibility routes, `verify` and `serve` enforce `aci_key_custody`
+by default. If an operator includes it in `allow_fail`, both commands can
+encrypt to the quote-bound secp256k1 key when the recovered KMS root and
+measured application ID form an unlisted pair. The report still shows a
+failed custody check. The operator loses assurance that an approved KMS
+issued the key. A changed signature can also yield a different root, so
+successful recovery alone cannot establish a legitimate KMS rotation.
+
+This exception requires a verified gateway quote, client nonce and key
+binding, and a verified event log. Teep must still recover both public
+keys from the signatures for the correct key and purpose, match the
+keyset digest and signing key, and check that the keyset expires within
+the next 365 days.
+
+Scope this override to the intended compatibility provider. Its explicit
+list [replaces the defaults](../../internal/config/config.go), so include
+the other failures you intend to allow. A global
+`allow_fail` entry can also affect [canonical suite validation](../../internal/attestation/report.go).
+Canonical v2 enforces custody by default. If policy allows custody to fail,
+v2 can use a keyset that expires more than 365 days in the future.
+[Proxy publication](../../internal/proxy/authorization.go) still rejects
+missing or past expiration times. The [standalone TLS probe](../../internal/verify/tls_inference.go)
+can send a synthetic request with an expired canonical v2 keyset under
+that override. A later receipt check cannot prevent the send. Keep custody
+enforced on canonical routes. Canonical v2.1 requires custody to pass
+before teep selects the X25519 key.
+
 On 25 December 2026 at 18:08 UTC, [three public responses](../../internal/provider/aci/testdata/statement_comparison/)
 advertised the same keyset. The collector sent separate random nonces
 to `/v1/aci/attestation` on `tee.redpill.ai` and `inference.phala.com`

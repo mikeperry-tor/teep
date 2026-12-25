@@ -165,3 +165,28 @@ func TestVeniceV1DoesNotClassifyKeyRejections(t *testing.T) {
 		}
 	}
 }
+
+func TestCompatibilityKeyCustodyRefusal(t *testing.T) {
+	p, key, report, public := veniceAuthorizationFixture(t, attestation.FormatACI1)
+	report.ACICompatibility = true
+	report.ACIKeysetNotAfter = time.Now().Add(time.Hour).Unix()
+	report.Factors = append(report.Factors, attestation.FactorResult{Name: attestation.FactorACIKeyCustody, Status: attestation.Fail})
+	if candidate, err := newAuthorization(key, report, public, true, false, keyPolicyOf(p)); err == nil || candidate != nil {
+		t.Error("authorized an unclassified custody failure")
+	}
+
+	s, prov := newReportTestServer(t, newHeldReportAttester(nil))
+	prov.E2EE = true
+	pk := providerModelKey{provider: prov.Name, model: "chat"}
+	raw := &attestation.RawAttestation{SigningKey: public}
+	pub, err := s.publishReport(t.Context(), prov, pk.model, pk, s.reportEpoch(pk), attestation.AdmissionTime{}, report, raw)
+	if err == nil || pub != 0 {
+		t.Error("published a report with an unclassified custody failure")
+	}
+	if _, ok := s.cache.Get(pk.provider, pk.model); ok {
+		t.Error("cached refused report")
+	}
+	if _, ok := s.signingKeyCache.Get(pk.provider, pk.model); ok {
+		t.Error("cached refused key")
+	}
+}

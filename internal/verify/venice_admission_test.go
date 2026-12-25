@@ -31,7 +31,7 @@ func TestVeniceStandaloneAdmission(t *testing.T) {
 		for _, format := range []string{"venice_dstack", "venice_aci"} {
 			modes := []string{"default", "disabled", "enforced", "blocked", "replay", "offline", "mismatch", "error", "enforced-error", "binding"}
 			if format == "venice_aci" {
-				modes = append(modes, "custody", "expired", attestation.FactorACIKeysetBinding, attestation.FactorACISessionVerified, attestation.FactorACISessionHost, attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified)
+				modes = append(modes, "custody", "unknown-root", "allowed-root", "bad-digest", "expired", attestation.FactorACIKeysetBinding, attestation.FactorACISessionVerified, attestation.FactorACISessionHost, attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified)
 			} else {
 				modes = append(modes, "missing-key", "missing-manager")
 			}
@@ -121,9 +121,15 @@ func checkACIAdmission(t *testing.T, report *attestation.VerificationReport, mod
 	switch mode {
 	case "default", "disabled", "enforced", "error", "enforced-error":
 		want = 1
-	case "custody":
-		if report.Blocked() {
-			t.Error("custody must prevent sending even with an allowed failure")
+	case "custody", "unknown-root", "allowed-root", "bad-digest":
+		if mode == "allowed-root" {
+			want = 1
+		}
+		enforced := mode == "unknown-root"
+		if report.Blocked() != enforced || !slices.ContainsFunc(report.Factors, func(f attestation.FactorResult) bool {
+			return f.Name == attestation.FactorACIKeyCustody && f.Status == attestation.Fail && f.Enforced == enforced
+		}) {
+			t.Error("expected visible custody failure under selected policy")
 		}
 	case attestation.FactorACIKeysetBinding, attestation.FactorACISessionVerified, attestation.FactorACISessionHost, attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified:
 		blocked := report.BlockedFactors()
@@ -141,7 +147,7 @@ func checkACIAdmission(t *testing.T, report *attestation.VerificationReport, mod
 	checkProbeResult(t, report, mode, want)
 	for _, name := range []string{attestation.FactorACIReceiptVerified, attestation.FactorACIRequestTransformationVerified} {
 		status := attestation.Skip
-		if mode == name || mode == "default" || mode == "disabled" || mode == "enforced" {
+		if mode == name || mode == "allowed-root" || mode == "default" || mode == "disabled" || mode == "enforced" {
 			status = attestation.Fail
 		}
 		if !slices.ContainsFunc(report.Factors, func(f attestation.FactorResult) bool {
@@ -231,6 +237,14 @@ func rewriteProbeEntries(t *testing.T, entries []capture.RecordedEntry, origin, 
 				replacement.Zero()
 				pattern := regexp.MustCompile(`("signing_public_key"\s*:\s*")[a-fA-F0-9]+`)
 				e.Body = pattern.ReplaceAll(e.Body, []byte("${1}"+public))
+			case "unknown-root", "allowed-root":
+				// Reordering two recoverable signatures yields a different root
+				// without changing the quote, keyset or client nonce.
+				pattern := regexp.MustCompile(`("signature_chain"\s*:\s*\[\s*)"([a-fA-F0-9]+)"(\s*,\s*)"([a-fA-F0-9]+)"`)
+				e.Body = pattern.ReplaceAll(e.Body, []byte(`${1}"${4}"${3}"${2}"`))
+			case "bad-digest":
+				pattern := regexp.MustCompile(`("workload_keyset_digest"\s*:\s*"sha256:)[a-fA-F0-9]+`)
+				e.Body = pattern.ReplaceAll(e.Body, []byte("${1}"+strings.Repeat("0", 64)))
 			case "custody":
 				e.Body = bytes.ReplaceAll(e.Body, []byte("aci.e2ee.v1"), []byte("wrong-purpose"))
 			case "mismatch":
@@ -257,7 +271,7 @@ func probePolicy(cp *config.Provider, mode, format string) *config.Config {
 	if strings.HasPrefix(mode, "aci_") {
 		cfg.AllowFail = slices.DeleteFunc(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), func(name string) bool { return name == mode })
 	}
-	if mode == "custody" {
+	if mode == "custody" || mode == "allowed-root" || mode == "bad-digest" {
 		cfg.AllowFail = attestation.WithAllowFail(config.MergedAllowFail("venice", attestation.FormatACI1, cfg, false), attestation.FactorACIKeyCustody)
 	}
 	return cfg

@@ -185,8 +185,9 @@ type VerificationReport struct {
 	// proxy passes it with a cached signing key, so an encryptor that is
 	// defined for one format refuses a key of another. Internal; excluded
 	// from report JSON.
-	BackendFormat    BackendFormat `json:"-"`
-	ACICompatibility bool          `json:"-"`
+	BackendFormat           BackendFormat `json:"-"`
+	ACICompatibility        bool          `json:"-"`
+	aciUnlistedIdentityOnly bool
 
 	// ACIKeysetDigest is the workload keyset digest that the gateway quote
 	// binds, set only for the canonical ACI/1 report (Raw.ACICanonicalReport).
@@ -213,6 +214,34 @@ type VerificationReport struct {
 	// ACI/1 report (ACIKeysetExpired). Internal; excluded from report JSON.
 	ACIReceiptKeys    []ACIReceiptKey `json:"-"`
 	ACIKeysetNotAfter int64           `json:"-"`
+}
+
+// ValidateCompatibilityKey applies the same custody policy to standalone
+// probes and proxy encryption. An identity exception cannot replace a
+// verified gateway quote, its key binding or the measured app ID.
+func (r *VerificationReport) ValidateCompatibilityKey() error {
+	if !r.ACICompatibility {
+		return nil
+	}
+	if !r.ReportDataBindingPassed() {
+		return errors.New("ACI compatibility key is not bound by REPORTDATA")
+	}
+	for _, f := range r.Factors {
+		if f.Name != FactorACIKeyCustody {
+			continue
+		}
+		if f.Status == Pass {
+			return nil
+		}
+		if f.Status == Fail && !f.Enforced && r.aciUnlistedIdentityOnly {
+			if !authenticatedACIGateway(r.Factors) {
+				return errors.New("ACI custody exception requires authenticated gateway evidence")
+			}
+			return nil
+		}
+		break
+	}
+	return errors.New("ACI compatibility key lacks usable custody evidence")
 }
 
 // ValidateACISuite checks canonical E2EE eligibility before publication
@@ -1098,6 +1127,9 @@ func (r *RawAttestation) E2EEKeyType() string {
 // custody chain from an accepted KMS root to that key. Nil for non-ACI/1
 // attestation formats. SEE: aci.VerifyKeyset.
 type ACIKeysetResult struct {
+	// Both signatures yielded keys, but the recovered root and app ID
+	// are not an approved pair. All other keyset checks passed.
+	UnlistedIdentityOnly bool
 	// The X25519 role and its counterpart signatures matched the selected
 	// key. The quote must still authenticate the keyset and application.
 	ACIV21Key            string
@@ -1474,14 +1506,16 @@ func BuildReport(in *ReportInput) *VerificationReport {
 		E2EEBindingFactor:  e2eeBindingFactor(in),
 		BackendFormat:      format,
 		ACICompatibility:   in.Raw.IsACICompatibility(),
-		ACIKeysetDigest:    aciKeysetDigest,
-		ACIV2Permitted:     in.Raw != nil && in.Raw.ACICanonicalReport && in.Raw.ACIV2Permitted,
-		ACIV21Key:          key,
-		ACIV21KeyID:        keyID,
-		ACISessionIDs:      aciSessionIDs,
-		ACIPinnedSessions:  aciPinned,
-		ACIReceiptKeys:     aciReceiptKeys,
-		ACIKeysetNotAfter:  aciNotAfter,
+
+		aciUnlistedIdentityOnly: in.Raw.IsACICompatibility() && in.ACIKeyset != nil && in.ACIKeyset.Err == nil && in.ACIKeyset.UnlistedIdentityOnly,
+		ACIKeysetDigest:         aciKeysetDigest,
+		ACIV2Permitted:          in.Raw != nil && in.Raw.ACICanonicalReport && in.Raw.ACIV2Permitted,
+		ACIV21Key:               key,
+		ACIV21KeyID:             keyID,
+		ACISessionIDs:           aciSessionIDs,
+		ACIPinnedSessions:       aciPinned,
+		ACIReceiptKeys:          aciReceiptKeys,
+		ACIKeysetNotAfter:       aciNotAfter,
 	}
 }
 
@@ -1491,6 +1525,17 @@ func e2eeBindingFactor(in *ReportInput) string {
 		return FactorGWReportData
 	}
 	return FactorTEEReportData
+}
+
+// authenticatedACIGateway checks the quote, its client binding and
+// the event log that supplies the application ID for custody.
+func authenticatedACIGateway(factors []FactorResult) bool {
+	for _, name := range []string{FactorGWQuotePresent, FactorGWQuoteStructure, FactorGWCertChain, FactorGWQuoteSignature, FactorGWReportData, FactorGWEventLogIntegrity} {
+		if !slices.ContainsFunc(factors, func(f FactorResult) bool { return f.Name == name && f.Status == Pass }) {
+			return false
+		}
+	}
+	return true
 }
 
 // Only canonical REPORTDATA binds the X25519 key. The event log
@@ -1505,7 +1550,10 @@ func authenticatedACIV21Key(in *ReportInput, factors []FactorResult) (key, keyID
 	if ks.ACIV21KeyID == "" || ks.ACIV21KeyID != in.Raw.ACIV21KeyID || subtle.ConstantTimeCompare([]byte(ks.ACIV21Key), []byte(in.Raw.ACIV21Key)) != 1 {
 		return "", ""
 	}
-	for _, name := range []string{FactorGWQuotePresent, FactorGWQuoteStructure, FactorGWCertChain, FactorGWQuoteSignature, FactorGWReportData, FactorGWEventLogIntegrity, FactorACIKeyCustody, FactorACIKeysetBinding} {
+	if !authenticatedACIGateway(factors) {
+		return "", ""
+	}
+	for _, name := range []string{FactorACIKeyCustody, FactorACIKeysetBinding} {
 		if !slices.ContainsFunc(factors, func(f FactorResult) bool { return f.Name == name && f.Status == Pass }) {
 			return "", ""
 		}

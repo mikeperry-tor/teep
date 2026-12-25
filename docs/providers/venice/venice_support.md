@@ -9,7 +9,8 @@ can still send a synthetic encrypted chat to test the key.
 
 Standalone verification sends at most one encrypted chat after it checks
 the report and all replicas. The model echo must match and the quote must
-bind the key. ACI also requires valid key custody and an unexpired keyset.
+bind the key. ACI requires a current keyset. Both commands enforce custody
+by default and support the same [KMS identity exception](../../attestation_gaps/aci_gateway.md#aci-encryption-suites).
 Teep checks the validity period of verified NRAS responses before sending.
 A pending `e2ee_usable` result does not prevent its own probe. If the test
 cannot run, an enforced `e2ee_usable` fails. Offline verification and replay

@@ -572,7 +572,11 @@ func verifyKeyset(
 	// Check 5: the keyset must not have expired.
 	notExpired, expiryDetail := keysetNotExpired(keyset.NotAfter.String(), now)
 
+	// Only the identity decision can be waived. Recover both keys first
+	// so an unknown app cannot hide malformed custody evidence.
+	var unlisted *unlistedIdentityError
 	result := &attestation.ACIKeysetResult{
+		UnlistedIdentityOnly: keysetDigestMatch && signingKeyInKeyset && notExpired && subjectErr == nil && errors.As(custodyErr, &unlisted),
 		KeysetDigestMatch:    keysetDigestMatch,
 		SigningKeyInKeyset:   signingKeyInKeyset,
 		CustodyChainValid:    custodyErr == nil,
@@ -691,13 +695,10 @@ func verifyKeyCustody(custody *aciKeyCustody, signingKeyHex string, appID []byte
 	if custody.Provider != "dstack-kms" {
 		return "", fmt.Errorf("unsupported key custody provider %q", custody.Provider)
 	}
-	if len(appID) == 0 {
-		return "", errors.New("no app-id event in the gateway event log")
+	if len(appID) != 20 {
+		return "", errors.New("expected a 20-byte dstack app-id in the gateway event log")
 	}
 	appIDHex := hex.EncodeToString(appID)
-	if !appIDAccepted(appIDHex, identities) {
-		return "", fmt.Errorf("gateway app id %s is not an accepted private-ai-gateway app id", appIDHex)
-	}
 	entry, err := custodyEntryForPurpose(custody, e2eeCustodyPurpose)
 	if err != nil {
 		return "", err
@@ -794,7 +795,7 @@ func verifyCustodyChain(entry *aciCustodyKey, appID []byte, identities []Gateway
 
 	rootHex := hex.EncodeToString(rootKey.SerializeCompressed())
 	if !identityAccepted(GatewayIdentity{KMSRoot: rootHex, AppID: appIDHex}, identities) {
-		return "", fmt.Errorf("recovered KMS root %s is not an accepted dstack-KMS root for gateway app id %s", rootHex, appIDHex)
+		return "", &unlistedIdentityError{KMSRoot: rootHex, AppID: appIDHex}
 	}
 	return rootHex, nil
 }
@@ -846,15 +847,10 @@ func custodyKeyMatchesSigningKey(entry *aciCustodyKey, signingKeyHex string) err
 	return nil
 }
 
-// appIDAccepted reports whether appIDHex is the app id of an accepted
-// identity, comparing in constant time and without short-circuiting on the
-// first match.
-func appIDAccepted(appIDHex string, identities []GatewayIdentity) bool {
-	accepted := 0
-	for _, id := range identities {
-		accepted |= subtle.ConstantTimeCompare([]byte(id.AppID), []byte(appIDHex))
-	}
-	return accepted == 1
+type unlistedIdentityError GatewayIdentity
+
+func (id *unlistedIdentityError) Error() string {
+	return fmt.Sprintf("recovered KMS root %s is not an accepted dstack-KMS root for gateway app id %s", id.KMSRoot, id.AppID)
 }
 
 // identityAccepted reports whether want is an accepted identity: its KMS

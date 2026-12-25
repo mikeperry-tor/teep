@@ -90,17 +90,8 @@ func checkProbeKey(raw *attestation.RawAttestation, report *attestation.Verifica
 	if report.ACIKeysetExpired(now) {
 		return errors.New("E2EE probe needs a current ACI keyset")
 	}
-	if report.BackendFormat == attestation.FormatACI1 {
-		custody := false
-		for _, f := range report.Factors {
-			if f.Name == attestation.FactorACIKeyCustody {
-				custody = f.Status == attestation.Pass
-				break
-			}
-		}
-		if !custody {
-			return errors.New("E2EE probe needs verified ACI key custody")
-		}
+	if err := report.ValidateCompatibilityKey(); err != nil {
+		return err
 	}
 	return admission.Check(now)
 }

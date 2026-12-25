@@ -710,3 +710,39 @@ func mustRawMember(t *testing.T, data []byte, name string) []byte {
 	}
 	return raw
 }
+
+func TestUnlistedIdentityOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*aciTestFixture)
+	}{
+		{"unlisted pair", func(*aciTestFixture) {}},
+		{"bad digest", func(f *aciTestFixture) { f.digest = "sha256:" + strings.Repeat("0", 64) }},
+		{"wrong purpose", func(f *aciTestFixture) { f.custody.Keys[0].Purpose = "wrong" }},
+		{"incomplete chain", func(f *aciTestFixture) { f.custody.Keys[0].SignatureChain = nil }},
+		{"malformed signature", func(f *aciTestFixture) { f.custody.Keys[0].SignatureChain[0] = "00" }},
+		{"wrong key", func(f *aciTestFixture) { f.custody.Keys[0].PublicKey = "04" }},
+		{"malformed app", func(f *aciTestFixture) { f.appID = []byte{1} }},
+		{"wrong subject", func(f *aciTestFixture) { subject := "app-id:0xdeadbeef"; f.keyset.Subject = &subject }},
+		{"expired", func(f *aciTestFixture) { f.keyset.NotAfter = json.Number("1") }},
+		{"distant expiry", func(f *aciTestFixture) { f.keyset.NotAfter = json.Number("4102444800") }},
+		{"missing key", func(f *aciTestFixture) { f.keyset.E2EEPublicKeys = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := keysetFixture(t)
+			tc.change(&fx)
+			if tc.name != "bad digest" {
+				setServed(t, fx.keyset)
+				var err error
+				fx.digest, err = jcsSHA256Hex(fx.keyset.served)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := verifyKeyset(fx.keyset, fx.custody, fx.digest, fx.signingKey, fx.appID, fixtureNow, nil)
+			if result.CustodyChainValid || result.UnlistedIdentityOnly != (tc.name == "unlisted pair") {
+				t.Errorf("unexpected exception eligibility: %v", result.Detail)
+			}
+		})
+	}
+}

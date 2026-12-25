@@ -78,3 +78,32 @@ func TestBuildReportCarriesACIKeysetNotAfter(t *testing.T) {
 		t.Fatalf("ACIKeysetNotAfter = %d", report.ACIKeysetNotAfter)
 	}
 }
+
+func TestCompatibilityKeyCustodyException(t *testing.T) {
+	r := &VerificationReport{
+		ACICompatibility: true, BackendFormat: FormatACI1, aciUnlistedIdentityOnly: true,
+		E2EEBindingFactor: FactorGWReportData,
+		Factors:           []FactorResult{{Name: FactorACIKeyCustody, Status: Fail}},
+	}
+	for _, name := range []string{FactorGWQuotePresent, FactorGWQuoteStructure, FactorGWCertChain, FactorGWQuoteSignature, FactorGWReportData, FactorGWEventLogIntegrity} {
+		r.Factors = append(r.Factors, FactorResult{Name: name, Status: Pass})
+	}
+	if err := r.Clone().ValidateCompatibilityKey(); err != nil {
+		t.Fatal(err)
+	}
+	for i, factor := range r.Factors {
+		copyReport := r.Clone()
+		copyReport.Factors[i].Status = Skip
+		if copyReport.ValidateCompatibilityKey() == nil {
+			t.Errorf("accepted skipped %s", factor.Name)
+		}
+	}
+	r.Factors[0].Enforced = true
+	if r.ValidateCompatibilityKey() == nil {
+		t.Error("accepted enforced custody failure")
+	}
+	r.Factors = r.Factors[1:]
+	if r.ValidateCompatibilityKey() == nil {
+		t.Error("accepted missing custody evidence")
+	}
+}

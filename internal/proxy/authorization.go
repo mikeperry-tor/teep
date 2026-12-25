@@ -82,6 +82,9 @@ func newAuthorization(key provider.AuthorizationKey, report *attestation.Verific
 		if !report.ReportDataBindingPassed() {
 			return nil, errors.New("authorization model key is not authenticated by REPORTDATA")
 		}
+		if err := report.ValidateCompatibilityKey(); err != nil {
+			return nil, err
+		}
 		modelKey, err = validateAuthorizationKey(policy.kind, signingKey)
 		if err != nil {
 			return nil, err
