@@ -16,44 +16,49 @@ func (o *Options) usesAuthorization() bool {
 }
 
 // The standalone diagnostic always encrypts, even when proxy E2EE is off.
-func (o *Options) pendingVeniceProbe() bool {
-	return o.usesAuthorization() && !o.prov.UsesTLSBinding && o.liveKeyProbe()
+func (o *Options) pendingKeyProbe() bool {
+	return !o.prov.UsesTLSBinding && !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
 }
 
-func (o *Options) liveKeyProbe() bool {
-	return !o.Offline && !o.replay && o.CapturedE2EE == nil && o.Provider.APIKey != ""
-}
-
-func (o *Options) pendingGatewayProbe() bool {
-	return !o.usesAuthorization() && o.prov.E2EETest == provider.E2EETestACIv2 && o.liveKeyProbe()
-}
-
-func runGatewayProbe(ctx context.Context, o *Options, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
+// runKeyProbe sends only after all instances have contributed to the
+// report and the admission interval. Pinned connections use runTLSVerification.
+func runKeyProbe(ctx context.Context, o *Options, route *provider.ResolvedRoute, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
 	now := o.VerificationTime
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if !raw.IsACICompatibility() {
-		slog.WarnContext(ctx, "ACI probe requires compatibility evidence")
-		return &attestation.E2EETestResult{Detail: "ACI probe requires compatibility evidence"}
-	}
-	if err := checkProbeKey(raw, report, admission, now); err != nil {
-		slog.WarnContext(ctx, "ACI E2EE probe refused", "reason", err)
+	if err := o.checkKeyProbe(route, raw, report, admission, now); err != nil {
+		slog.WarnContext(ctx, "E2EE probe refused", "provider", o.ProviderName, "reason", err)
 		return &attestation.E2EETestResult{Detail: err.Error()}
 	}
-	return evidenceE2EEOutcome(ctx, o, raw)
+	if o.usesAuthorization() {
+		return probeVeniceKey(ctx, o, *route, raw)
+	}
+	if o.capture != nil {
+		ctx = withE2EERecorder(ctx, o.capture.recordE2EE)
+	}
+	return testE2EE(ctx, raw, o.prov, o.Provider, o.ModelName, false)
 }
 
-func runVeniceProbe(ctx context.Context, o *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime) *attestation.E2EETestResult {
-	now := o.VerificationTime
-	if now.IsZero() {
-		now = time.Now()
+func (o *Options) checkKeyProbe(route *provider.ResolvedRoute, raw *attestation.RawAttestation, report *attestation.VerificationReport, admission attestation.AdmissionTime, now time.Time) error {
+	switch {
+	case o.usesAuthorization():
+		if route == nil {
+			return errors.New("missing E2EE probe route")
+		}
+		return checkVeniceProbe(o.ModelName, raw, report, admission, now)
+	case o.prov.E2EETest == provider.E2EETestACIv2:
+		if !raw.IsACICompatibility() {
+			return errors.New("ACI probe requires compatibility evidence")
+		}
+	case o.prov.E2EETest == provider.E2EETestChutes:
+		if raw.BackendFormat != attestation.FormatChutes {
+			return errors.New("encryption probe requires Chutes evidence")
+		}
+	default:
+		return errors.New("no E2EE probe for this evidence")
 	}
-	if err := checkVeniceProbe(o.ModelName, raw, report, admission, now); err != nil {
-		slog.WarnContext(ctx, "Venice E2EE probe refused", "reason", err)
-		return &attestation.E2EETestResult{Detail: err.Error()}
-	}
-	return probeVeniceKey(ctx, o, route, raw)
+	return checkProbeKey(raw, report, admission, now)
 }
 
 // probeVeniceKey owns one unpinned client. The shared request path records

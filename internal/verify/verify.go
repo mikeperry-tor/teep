@@ -219,33 +219,23 @@ func runEvidence(ctx context.Context, opts *Options, route *provider.ResolvedRou
 	ev := evidenceVerifier{opts: opts, nonce: nonce, client: client, tdx: verifier, sev: sevVerifier,
 		supplyChain: attestation.NewSupplyChainMemo(), composeSources: attestation.NewComposeSources(client, opts.Offline),
 		gatewaySources: attestation.NewGatewaySources(ctx.Done(), client, opts.Offline)}
-	pending := opts.pendingVeniceProbe() || opts.pendingGatewayProbe()
-	report, nrasResult := ev.report(ctx, raw, func() *attestation.E2EETestResult {
-		if pending {
-			return nil
-		}
-		e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
-		if e2eeResult != nil && e2eeResult.KeyType == "" {
-			e2eeResult.KeyType = raw.E2EEKeyType()
-		}
-		return e2eeResult
-	})
+	e2eeResult = evidenceE2EEOutcome(ctx, opts, raw)
+	if e2eeResult != nil && e2eeResult.KeyType == "" {
+		e2eeResult.KeyType = raw.E2EEKeyType()
+	}
+	report, nrasResult := ev.report(ctx, raw, e2eeResult)
 	admission := attestation.NVIDIAAdmission(nrasResult)
 	report, admission, err = ev.mergeReplicas(ctx, raw, report, admission, e2eeResult)
 	if err != nil {
 		return verificationOutcome{}, err
 	}
 
-	if pending {
-		if opts.pendingVeniceProbe() {
-			e2eeResult = runVeniceProbe(ctx, opts, *route, raw, report, admission)
-		} else {
-			e2eeResult = runGatewayProbe(ctx, opts, raw, report, admission)
-		}
+	if opts.pendingKeyProbe() {
+		e2eeResult = runKeyProbe(ctx, opts, route, raw, report, admission)
 		e2eeResult.KeyType = raw.E2EEKeyType()
 		report.FinalizeE2EEProbe(e2eeResult)
 	}
-	if opts.usesAuthorization() && !report.Blocked() && !opts.pendingVeniceProbe() {
+	if opts.usesAuthorization() && !report.Blocked() && !opts.pendingKeyProbe() {
 		admissionNow := opts.VerificationTime
 		if admissionNow.IsZero() {
 			admissionNow = time.Now()
@@ -287,7 +277,7 @@ func (ev *evidenceVerifier) mergeReplicas(ctx context.Context, raw *attestation.
 	report.LabelInstance(raw.ModelInstanceID)
 	ids := []string{raw.ModelInstanceID}
 	for _, replica := range raw.Replicas {
-		other, nrasResult := ev.report(ctx, replica, func() *attestation.E2EETestResult { return e2eeResult })
+		other, nrasResult := ev.report(ctx, replica, e2eeResult)
 		if err := report.MergeReplica(replica.ModelInstanceID, other); err != nil {
 			return nil, attestation.AdmissionTime{}, fmt.Errorf("instance reports differ: %w", err)
 		}
@@ -298,12 +288,8 @@ func (ev *evidenceVerifier) mergeReplicas(ctx context.Context, raw *attestation.
 	return report, admission, nil
 }
 
-// report verifies the evidence of one instance and builds its report. It
-// calls e2eeProbe for the E2EE result after the supply chain checks, so the
-// probe request follows the supply chain requests in a capture.
-func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAttestation,
-	e2eeProbe func() *attestation.E2EETestResult,
-) (*attestation.VerificationReport, *attestation.NvidiaVerifyResult) {
+// report verifies one instance without sending an inference request.
+func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAttestation, e2eeResult *attestation.E2EETestResult) (*attestation.VerificationReport, *attestation.NvidiaVerifyResult) {
 	prov := ev.opts.prov
 	tdxResult := verifyTDX(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.tdx)
 	sevResult := verifySEV(ctx, raw, ev.nonce, prov.ReportDataVerifier, ev.sev)
@@ -349,8 +335,6 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		return checkSigstore(ctx, batch.Digests, batch.Repositories, scPolicy, ev.client, ev.opts.Offline, ev.supplyChain)
 	})
 
-	e2eeResult := e2eeProbe()
-
 	mergedPolicy, mergedGWPolicy := prov.MeasurementPolicy, prov.GatewayMeasurementPolicy
 	gatewaySource := ev.gatewaySources.Check(ctx, raw.GatewayAppCompose, gatewayTDX, gatewayCompose, mergedGWPolicy)
 
@@ -391,7 +375,7 @@ func (ev *evidenceVerifier) report(ctx context.Context, raw *attestation.RawAtte
 		ACIKeyset:              aci.VerifyKeyset(raw, ev.opts.VerificationTime, aci.GatewayPins()),
 		ACISessions:            aciSessions,
 		E2EETest:               e2eeResult,
-		E2EEConfigured:         ev.opts.usesAuthorization() && ev.opts.deferEncryptionCheck() || ev.opts.pendingGatewayProbe(),
+		E2EEConfigured:         ev.opts.deferEncryptionCheck(),
 		Inapplicable:           prov.Inapplicable,
 		ProviderUsesTLSBinding: prov.UsesTLSBinding,
 		E2EEKeyBoundByGateway:  prov.GatewayBindsE2EEKey(raw.BackendFormat),
@@ -844,10 +828,7 @@ func evidenceE2EEOutcome(ctx context.Context, opts *Options, raw *attestation.Ra
 		}
 		return &attestation.E2EETestResult{Detail: "replay has no recorded E2EE probe"}
 	}
-	if !nearTLSOnly(opts) && (!opts.usesAuthorization() || opts.Offline || opts.Provider.APIKey == "") {
-		if opts.capture != nil {
-			ctx = withE2EERecorder(ctx, opts.capture.recordE2EE)
-		}
+	if !nearTLSOnly(opts) && (opts.Offline || opts.Provider.APIKey == "") {
 		result := testE2EE(ctx, raw, opts.prov, opts.Provider, opts.ModelName, opts.Offline)
 		// testE2EE sends no probe offline, so there is no receipt to check.
 		if opts.Offline && raw != nil && raw.ACICanonicalReport && result != nil && result.Receipt == nil {

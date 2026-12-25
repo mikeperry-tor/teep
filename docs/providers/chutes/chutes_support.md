@@ -394,7 +394,10 @@ Instance deprioritization (`MarkFailed`), response-header withholding in
     decapsulation key bytes.
   - **Standalone probe (`testE2EEChutes` in
     [`internal/verify/e2ee.go`](../../../internal/verify/e2ee.go)):** Sends a
-    single streaming chat request to `{base_url}/e2e/invoke`. The probe
+    single streaming chat request to `{base_url}/e2e/invoke` after teep
+    evaluates the report policy, verifies the key binding to the client
+    nonce and checks GPU admission. An enforced failure prevents this
+    request even when the proxy has encryption disabled. The probe
     retires its [private connection pool](../../transport/README.md#request-and-response-ownership)
     after response cleanup or a send failure. It requires `e2e_init`
     and at least one decrypted `e2e` chunk. The probe validates JSON

@@ -178,7 +178,7 @@ func unprobedDetail(kind string) string {
 // when the operator disables proxy encryption.
 func (opts *Options) deferEncryptionCheck() bool {
 	if !opts.prov.UsesTLSBinding {
-		return opts.pendingVeniceProbe()
+		return opts.pendingKeyProbe()
 	}
 	return opts.Provider.E2EE || opts.prov.ACISessions
 }

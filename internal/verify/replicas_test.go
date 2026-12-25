@@ -31,8 +31,8 @@ func TestMergeReplicasGatewayOnce(t *testing.T) {
 	}
 	raw := instance("quote-a", "19ae")
 	raw.Replicas = []*attestation.RawAttestation{instance("quote-b", "a8a2"), instance("quote-c", "cc79")}
-	noE2EE := func() *attestation.E2EETestResult { return nil }
-	first, _ := ev.report(t.Context(), raw, noE2EE)
+
+	first, _ := ev.report(t.Context(), raw, nil)
 	if _, _, err := ev.mergeReplicas(t.Context(), raw, first, attestation.AdmissionTime{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +58,11 @@ func TestMergeReplicasReplicaFailure(t *testing.T) {
 		},
 		composeSources: attestation.NewComposeSources(nil, true),
 	}
-	noE2EE := func() *attestation.E2EETestResult { return nil }
+
 	raw := &attestation.RawAttestation{IntelQuote: "first-quote", ModelInstanceID: "19ae"}
-	alone, _ := ev.report(t.Context(), raw, noE2EE)
+	alone, _ := ev.report(t.Context(), raw, nil)
 	raw.Replicas = []*attestation.RawAttestation{{IntelQuote: "replica-quote", ModelInstanceID: "cc79"}}
-	first, _ := ev.report(t.Context(), raw, noE2EE)
+	first, _ := ev.report(t.Context(), raw, nil)
 	merged, _, err := ev.mergeReplicas(t.Context(), raw, first, attestation.AdmissionTime{}, nil)
 	if err != nil {
 		t.Fatal(err)
