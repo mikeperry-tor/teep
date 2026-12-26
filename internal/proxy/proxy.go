@@ -33,6 +33,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -206,48 +207,138 @@ func fmtDur(d time.Duration) string {
 	return fmt.Sprintf("%.3fs", d.Seconds())
 }
 
-// extractMultipartField reads a single text field from multipart/form-data
-// body bytes without consuming an http.Request body. Returns the field value
-// or an error if the content-type is not multipart or the field is absent.
 func extractMultipartField(contentType string, body []byte, fieldName string) (string, error) {
-	mediaType, params, err := mime.ParseMediaType(contentType)
-	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+	return scanMultipartField(contentType, body, fieldName, io.Discard, "")
+}
+
+// scanMultipartField uses the same field interpretation for route selection
+// and rewriting. Only return a result after validating the complete form.
+func scanMultipartField(contentType string, body []byte, fieldName string, out io.Writer, replacement string) (string, error) {
+	mediaType, boundary, _, err := parseFormHeader(contentType, "boundary")
+	if err != nil || mediaType != "multipart/form-data" {
 		return "", errors.New("not multipart content-type")
 	}
-	boundary := params["boundary"]
 	if boundary == "" {
 		return "", errors.New("missing boundary in content-type")
 	}
-	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	// Selection discards the output so both passes use the writer's
+	// boundary validation before processing any fields.
+	writer := multipart.NewWriter(out)
+	if err := writer.SetBoundary(boundary); err != nil {
+		return "", errors.New("invalid multipart boundary")
+	}
+	mr := multipartFormReader(body, boundary)
+	var value string
+	var seen bool
 	for {
-		p, err := mr.NextPart()
+		part, err := mr.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return "", fmt.Errorf("field %q not found in multipart body", fieldName)
-			}
-			// Do not return raw mime/multipart or net/textproto errors, which
-			// can quote client-sent header or body lines.
 			return "", errors.New("invalid multipart body")
 		}
-		if p.FormName() == fieldName {
-			const maxFieldSize = 1024
-			val, err := io.ReadAll(io.LimitReader(p, maxFieldSize+1))
-			if err != nil {
-				_ = p.Close()
-				return "", errors.New("invalid multipart body")
+		match, err := multipartTextField(part, fieldName)
+		if err != nil {
+			return "", err
+		}
+		var src io.Reader = part
+		if match {
+			if seen {
+				return "", errors.New("duplicate multipart field")
 			}
-			if err := p.Close(); err != nil {
+			seen = true
+			const maxFieldSize = 1024
+			val, err := io.ReadAll(io.LimitReader(part, maxFieldSize+1))
+			if err != nil {
 				return "", errors.New("invalid multipart body")
 			}
 			if len(val) > maxFieldSize {
 				return "", fmt.Errorf("field %q exceeds %d bytes", fieldName, maxFieldSize)
 			}
-			return string(val), nil
+			value = string(val)
+			src = strings.NewReader(replacement)
 		}
-		if err := p.Close(); err != nil {
+		dst, err := writer.CreatePart(part.Header)
+		if err != nil {
+			return "", errors.New("failed to create multipart part")
+		}
+		if _, err := io.Copy(dst, src); err != nil {
 			return "", errors.New("invalid multipart body")
 		}
 	}
+	if !seen {
+		return "", fmt.Errorf("field %q not found in multipart body", fieldName)
+	}
+	if err := writer.Close(); err != nil {
+		return "", errors.New("failed to close multipart writer")
+	}
+	return value, nil
+}
+
+// A physical EOF inside a part header must not look like the EOF that
+// multipart.Reader returns after the closing delimiter.
+type truncatedForm struct{}
+
+func (truncatedForm) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func multipartFormReader(body []byte, boundary string) *multipart.Reader {
+	// The last delimiter can omit its line ending. Complete that line
+	// before reporting unexpected EOF if the parser needs more data.
+	return multipart.NewReader(io.MultiReader(bytes.NewReader(body), strings.NewReader("\r\n"), truncatedForm{}), boundary)
+}
+
+var quotedFormValue = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+
+// ParseMediaType merges extended parameters and can discard a filename
+// it cannot decode. Classify the original parameter names before decoding.
+// A quoted value can contain semicolons and text that looks like a key.
+func parseFormHeader(header, parameter string) (mediaType, value string, file bool, err error) {
+	var seen bool
+	for param := range strings.SplitSeq(quotedFormValue.ReplaceAllString(header, ""), ";") {
+		key, _, ok := strings.Cut(param, "=")
+		if !ok {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		// ParseMediaType accepts repeated keys when the values match.
+		if key == parameter {
+			if seen {
+				return "", "", false, errors.New("duplicate multipart parameter")
+			}
+			seen = true
+		}
+		if strings.HasPrefix(key, parameter+"*") {
+			return "", "", false, errors.New("extended multipart parameter")
+		}
+		if key == "filename" || strings.HasPrefix(key, "filename*") {
+			file = true
+		}
+	}
+	mediaType, params, err := mime.ParseMediaType(header)
+	if err != nil {
+		return "", "", false, errors.New("invalid multipart header")
+	}
+	return mediaType, params[parameter], file, nil
+}
+
+func multipartTextField(p *multipart.Part, fieldName string) (bool, error) {
+	headers := p.Header.Values("Content-Disposition")
+	if len(headers) != 1 || len(p.Header.Values("Content-Transfer-Encoding")) != 0 {
+		return false, errors.New("invalid multipart body")
+	}
+	disposition, name, file, err := parseFormHeader(headers[0], "name")
+	if err != nil || disposition != "form-data" || name == "" {
+		return false, errors.New("invalid multipart body")
+	}
+	canonical := strings.ToLower(name)
+	if canonical != fieldName {
+		return false, nil
+	}
+	if file || name != canonical {
+		return false, errors.New("invalid multipart text field")
+	}
+	return true, nil
 }
 
 // rewriteModelInBody replaces the model field in the request body with
@@ -300,48 +391,9 @@ func normalizationStatusCode(err error) int {
 // value of the "model" form field with upstreamModel. All other parts and the
 // original boundary are preserved.
 func rewriteMultipartModel(contentType string, body []byte, upstreamModel string) ([]byte, error) {
-	_, params, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return nil, newRequestNormalizationError(fmt.Errorf("parse content-type: %w", err))
-	}
-	boundary := params["boundary"]
-	if boundary == "" {
-		return nil, newRequestNormalizationError(errors.New("missing boundary in content-type"))
-	}
-
-	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 	var out bytes.Buffer
-	mw := multipart.NewWriter(&out)
-	if err := mw.SetBoundary(boundary); err != nil {
-		return nil, newRequestNormalizationError(fmt.Errorf("set boundary: %w", err))
-	}
-	for {
-		p, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			// Do not wrap raw mime/multipart or net/textproto errors, which can
-			// quote client-sent header or body lines.
-			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
-		}
-		pw, err := mw.CreatePart(p.Header)
-		if err != nil {
-			_ = p.Close()
-			return nil, newRequestNormalizationError(errors.New("failed to create multipart part"))
-		}
-		if p.FormName() == "model" {
-			_, err = pw.Write([]byte(upstreamModel))
-		} else {
-			_, err = io.Copy(pw, p)
-		}
-		_ = p.Close()
-		if err != nil {
-			return nil, newRequestNormalizationError(errors.New("invalid multipart body"))
-		}
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
+	if _, err := scanMultipartField(contentType, body, "model", &out, upstreamModel); err != nil {
+		return nil, newRequestNormalizationError(err)
 	}
 	return out.Bytes(), nil
 }
@@ -1558,7 +1610,11 @@ func parseJSONModelRequest(_ *http.Request, body []byte) (requestSelectors, erro
 
 // parseAudioModelRequest extracts the model field from a multipart/form-data body.
 func parseAudioModelRequest(r *http.Request, body []byte) (requestSelectors, error) {
-	model, err := extractMultipartField(r.Header.Get("Content-Type"), body, "model")
+	types := r.Header.Values("Content-Type")
+	if len(types) != 1 {
+		return requestSelectors{}, errors.New("expected exactly one multipart Content-Type header")
+	}
+	model, err := extractMultipartField(types[0], body, "model")
 	if err != nil {
 		return requestSelectors{}, fmt.Errorf("extracting model from multipart body: %w", err)
 	}
