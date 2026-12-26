@@ -492,10 +492,16 @@ func TestExtractNRASJWT(t *testing.T) {
 		t.Error("expected error for no JWT entry, got nil")
 	}
 
-	// Not JSON.
-	_, _, err = extractNRASJWT(context.Background(), `not-json`)
+	// Not JSON: control characters in the bounded prefix must be quoted.
+	_, _, err = extractNRASJWT(context.Background(), "not-json\n\x1b[31mred")
 	if err == nil {
-		t.Error("expected error for non-JSON, got nil")
+		t.Fatal("expected error for non-JSON, got nil")
+	}
+	if strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Errorf("extractNRASJWT error leaked raw control characters: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), `prefix: "not-json\n\x1b[31mred"`) {
+		t.Errorf("extractNRASJWT error should quote prefix, got: %q", err.Error())
 	}
 
 	// Empty array.

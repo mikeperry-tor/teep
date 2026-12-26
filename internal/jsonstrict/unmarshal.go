@@ -128,16 +128,53 @@ func dottedPath(path string) string {
 	return b.String()
 }
 
-// UnmarshalWarn unmarshals data into v and logs warnings for any unknown or
-// missing fields. label identifies the call site in log output.
+const (
+	// maxWarnFieldPaths and maxWarnFieldPathBytes bound field paths emitted by
+	// UnmarshalWarn so malformed or huge JSON objects cannot flood logs while
+	// callers still receive the full unknown and missing slices.
+	maxWarnFieldPaths     = 64
+	maxWarnFieldPathBytes = 256
+)
+
+func boundWarnFields(fields []string) (kept []string, truncated bool) {
+	kept = make([]string, 0, min(len(fields), maxWarnFieldPaths))
+	for _, f := range fields {
+		if len(f) > maxWarnFieldPathBytes || len(kept) >= maxWarnFieldPaths {
+			truncated = true
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, truncated
+}
+
+func warnBoundedFields(logger *slog.Logger, msg string, fields []string, label string) {
+	if len(fields) == 0 {
+		return
+	}
+	kept, truncated := boundWarnFields(fields)
+	if truncated {
+		logger.Warn(msg, "fields", kept, "truncated", true, "label", label)
+		return
+	}
+	logger.Warn(msg, "fields", kept, "label", label)
+}
+
+// UnmarshalWarn unmarshals data into v and logs bounded warnings for any
+// unknown or missing fields (at most 64 paths of at most 256 bytes each).
+// label identifies the call site in log output. Callers still receive the full
+// unknown and missing slices.
 func UnmarshalWarn(data []byte, v any, label string) (unknown, missing []string, err error) {
+	return unmarshalWarn(slog.Default(), data, v, label)
+}
+
+// unmarshalWarn is the unexported implementation of UnmarshalWarn; logger is
+// injected for unit tests checking field-path bounds without mutating
+// slog.Default.
+func unmarshalWarn(logger *slog.Logger, data []byte, v any, label string) (unknown, missing []string, err error) {
 	unknown, missing, err = unmarshal(data, v)
-	if len(unknown) > 0 {
-		slog.Warn("unexpected JSON fields", "fields", unknown, "label", label)
-	}
-	if len(missing) > 0 {
-		slog.Warn("missing JSON fields", "fields", missing, "label", label)
-	}
+	warnBoundedFields(logger, "unexpected JSON fields", unknown, label)
+	warnBoundedFields(logger, "missing JSON fields", missing, label)
 	return unknown, missing, err
 }
 

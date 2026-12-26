@@ -577,7 +577,7 @@ func nvidiaErrorMessage(claims map[string]any) string {
 func extractNRASJWT(ctx context.Context, body string) (overallJWT string, perGPU map[string]string, err error) {
 	var elements []json.RawMessage
 	if err := json.Unmarshal([]byte(body), &elements); err != nil {
-		return "", nil, fmt.Errorf("NRAS response is not a JSON array: %w (prefix: %s)", err, truncate(body, 100))
+		return "", nil, fmt.Errorf("NRAS response is not a JSON array: %w (prefix: %q)", err, truncate(body, 100))
 	}
 	for _, elem := range elements {
 		// Try ["JWT","eyJ..."] pair.
