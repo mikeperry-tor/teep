@@ -92,10 +92,7 @@ func TestNearV4Relay(t *testing.T) {
 			t.Error("accepted empty quote")
 		}
 	}
-	duplicate := bytes.ReplaceAll(body, []byte(raw.Replicas[0].ModelInstanceID), []byte(raw.ModelInstanceID))
-	if _, err := parseV4(duplicate, route, nonce); err == nil {
-		t.Error("accepted repeated instance")
-	}
+	checkRepeatedVM(t, body, route, nonce, raw)
 	for _, old := range []string{"near-v4", route.Model, route.Upstream, "ed25519", "intel_quote", "model_attestations", "candidates_verified", "gateway_attestation", "compose_manager_attestation"} {
 		bad := bytes.Replace(body, []byte(old), []byte("changed"), 1)
 		if _, err := parseV4(bad, route, nonce); err == nil {
@@ -189,5 +186,15 @@ func TestRelayAuxiliaryEvidence(t *testing.T) {
 		if raw, err := parseV4(bad, route, nonce); err == nil || raw != nil {
 			t.Error("accepted altered auxiliary evidence on second replica")
 		}
+	}
+}
+
+func checkRepeatedVM(t *testing.T, body []byte, route config.VeniceRoute, nonce attestation.Nonce, raw *attestation.RawAttestation) {
+	t.Helper()
+	duplicate := bytes.ReplaceAll(body, []byte(raw.Replicas[0].ModelInstanceID), []byte(raw.ModelInstanceID))
+	// Exercise selection only. The changed event no longer matches its original quote.
+	repeated, err := parseV4(duplicate, route, nonce)
+	if err != nil || len(repeated.Replicas) != 1 || repeated.ModelInstanceID != repeated.Replicas[0].ModelInstanceID || !sameText(repeated.IntelQuote, raw.IntelQuote) || !sameText(repeated.Replicas[0].IntelQuote, raw.Replicas[0].IntelQuote) {
+		t.Fatal("did not retain both reports for one VM")
 	}
 }

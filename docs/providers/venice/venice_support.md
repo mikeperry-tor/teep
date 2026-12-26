@@ -164,8 +164,8 @@ and each model quote separately.
 REPORTDATA contains the 32-byte address and the client nonce. Each
 model address must equal the model key. The gateway address cannot
 authorize that key. The [NEAR gateway policy](../../../internal/provider/nearcloud/policy.go)
-applies to this route. A [repeated instance ID](../../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm)
-prevents authorization.
+applies to this route. The [shared model checks](../near/near_attestation.md#nearcloud-model-instances)
+retain and verify each report, including those with the same VM ID.
 
 Teep checks WebPKI for the relay connection. In online mode it also
 checks Certificate Transparency. `serve --offline` skips Certificate
@@ -179,6 +179,14 @@ authenticates buffered replies and streaming completion. Teep does
 not verify a Venice receipt or prove the exact bytes forwarded after
 decryption. Capture and replay are unavailable. No failure selects v1
 or triggers a second inference attempt.
+
+The [26 December tool comparison](../../plans/venice_2026-12-26/README.md#sealed-tool-delivery)
+observed named and automatic calls on two DeepSeek routes. Qwen3.6
+reached the token limit with default settings. It returned calls when
+the request set `chat_template_kwargs.enable_thinking` to `false`.
+Qwen3.8 delivery varied between requests. These observations remain
+independently unverified. A completed call cannot prove which operations
+the service performed after decryption.
 
 The sealed route adds `compose_manager_actions` to the Venice default
 `allow_fail` list. A [local build](../../attestation_gaps/near_compose_manager.md)
@@ -240,13 +248,20 @@ client nonce and NRAS checks pass. GPU location remains unverified. Compare
 gateway identities only within the same key epoch. The November captures
 have no GPU payload. The payload check fails and the dependent checks skip.
 
-The [production client captures](../../plans/venice_2026-12-24/README.md#production-client-checks)
-include the GLM sources and Qwen GPU evidence. Both probes passed.
-Current replay reports four allowed failures for GLM and 21 for
-Qwen, including the keyset, session and response failures. A successful
-text completion does not establish tool support. In the [December chat
-checks](../../plans/venice_2026-12-24/README.md#live-chat-results), GLM
-returned no tool calls and Qwen returned HTTP 400 on all tool requests.
+The [25 December captures](../../plans/venice_2026-12-25/README.md#standalone-verification)
+include the GLM sources and Qwen GPU evidence. Both encrypted probes
+passed. Replay reproduced four allowed failures for GLM and 21 for
+Qwen, including the keyset, session and response failures. The
+[proxy chat reports](../../plans/venice_2026-12-25/README.md#proxy-chat)
+show 19 allowed failures for Qwen because the proxy tracks the two
+[response checks](../../api_support.md#compatibility-response-checks)
+per exchange. Both models completed buffered and streaming text chat.
+GLM returned no tool calls and Qwen returned HTTP 400 on all three
+tool requests. The [unverified 25 December streaming comparison](../../plans/venice_2026-12-25/README.md#tool-and-provider-comparison)
+reported named and automatic calls on GLM over TLS. With Venice v1
+encryption, the upstream stream lacked a tool call in both cases.
+Do not rely on encrypted tool delivery with v1. Venice v1 leaves
+[tool fields](../../api_support.md#venice) visible to the relay.
 
 See [architecture](../../../README_ADVANCED.md), [transport and report caching](../../transport/README.md),
 [retries](../../transport/retries.md), [redirects](../../transport/redirects.md),
