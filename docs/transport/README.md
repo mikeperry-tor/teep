@@ -164,9 +164,11 @@ give the count of unknown members without their names. Treat local synthetic
 captures as private because replay requires the original URL and response.
 See [sensitive data](../sensitive_data.md).
 
-The store also accepts a model-specific Venice v1 authorization without
+The store also accepts a model-specific Venice authorization without
 a TLS pin. It requires enabled encryption, the configured HTTPS authority,
-a valid uncompressed secp256k1 key and a passing REPORTDATA binding.
+a valid key and a passing REPORTDATA binding. The protocol forms part
+of the authorization key. [Venice](../providers/venice/venice_support.md#sealed-chat-through-near)
+uses uncompressed secp256k1 for v1 and an Ed25519 model key for sealed chat.
 The store limits reuse to one hour from publication. An earlier ACI/1
 `not_after` shortens this period. Missing or invalid ACI expiry prevents
 publication. Report snapshots omit expired entries. An in-flight request
@@ -573,7 +575,7 @@ chat endpoint keeps its own response handling.
 
 For NEAR field-encryption endpoints other than score (whose response field is
 plaintext), a successful relay must decrypt at least one response field to
-confirm E2EE; a role-only or empty reply cannot confirm it. For Venice chat, a
+confirm E2EE; a role-only or empty reply cannot confirm it. For Venice v1 chat, a
 successful relay must also decrypt at least one response field; because Venice
 is not TLS-bound and `DecryptVenice` uses a sender key carried in the
 ciphertext, a decrypted field shows a reply encrypted to the request's key, not
@@ -644,7 +646,7 @@ discovery finishes; that operation must not race with capture collection.
 | NEAR cloud | Attested gateway TLS SPKI plus backend encryption key | Immutable gateway route, gateway and backend verification, atomic authorization, shared pinned HTTP transport |
 | Phala Cloud | Attested gateway TLS SPKI, ACI/1 keyset `not_after`, and E2EE v2.1 or v2 | Immutable gateway route, canonical ACI/1 verification, atomic authorization, shared pinned HTTP transport |
 | Tinfoil direct and cloud | Attested TLS SPKI and EHBP encryption key | Immutable route, atomic authorization, shared pinned HTTP transport |
-| Venice with E2EE | Attested v1 public key, no TLS pin | Atomic authorization for the model and configured authority, shared TLS client |
+| Venice with E2EE | Attested v1 or sealed model key, no TLS pin | Atomic authorization for the model and configured authority, shared TLS client |
 | Venice without E2EE, Chutes, NanoGPT | Provider-specific attestation and E2EE mechanisms | Existing generic verification and cache path; does not use the atomic authorization implementation above |
 
 EHBP request and response handling belongs to the authorized inference path;

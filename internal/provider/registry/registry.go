@@ -89,6 +89,12 @@ func New(
 			return nil, err
 		}
 		p.Attester = attester
+		if !cp.E2EE {
+			if err := config.CheckVeniceEncryption(cp.Routes); err != nil {
+				return nil, err
+			}
+		}
+		p.NearV4RelayModel = attester.V4Upstream
 		p.ValidateModel = attester.ValidateModel
 		p.Preparer = venice.NewPreparer(cp.APIKey)
 		p.Encryptor = venice.NewE2EE()
@@ -394,4 +400,19 @@ func validate(p *provider.Provider) error {
 	// NoSupplyChainPolicy sentinel, never nil; a malformed policy is a
 	// startup error, not a request-time skip (SEE: NoSupplyChainSurface).
 	return p.SupplyChainPolicy.Validate()
+}
+
+// ForModel scopes the relay verification policies to one immutable route.
+// Native NEAR verifies a TLS fingerprint that the relay does not publish.
+func ForModel(p *provider.Provider, cfg *config.Config, model string) *provider.Provider {
+	if p.NearV4RelayModel == nil || p.NearV4RelayModel(model) == "" {
+		return p
+	}
+	scoped := *p
+	scoped.E2EEKeyBinding = provider.E2EEKeyBoundByModel
+	scoped.ReportDataVerifier = venice.NearVerifier{}
+	scoped.GatewayReportDataVerifier = venice.NearVerifier{Gateway: true}
+	scoped.GatewayMeasurementPolicy = config.MergedGatewayMeasurementPolicy(p.Name, cfg, nearcloud.DefaultGatewayMeasurementPolicy())
+	scoped.SupplyChainPolicy = nearcloud.SupplyChainPolicy()
+	return &scoped
 }

@@ -130,18 +130,30 @@ func (a *Attester) FetchAttestation(ctx context.Context, model string, nonce att
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := url.Parse(a.baseURL + attestationPath)
+	path := attestationPath
+	limit := int64(1 << 20)
+	if route.Protocol == "near-v4" {
+		path += "/near/4"
+		limit = nearparse.MaxGatewayBytes
+	}
+	endpoint, err := url.Parse(a.baseURL + path)
 	if err != nil {
 		return nil, fmt.Errorf("venice: parse base URL %q: %w", a.baseURL, err)
 	}
 	q := endpoint.Query()
 	q.Set("model", model)
 	q.Set("nonce", nonce.Hex())
+	if route.Protocol == "near-v4" {
+		q.Set("signing_algo", "ed25519")
+	}
 	endpoint.RawQuery = q.Encode()
 
-	body, err := provider.FetchAttestationJSON(ctx, a.client, endpoint.String(), a.apiKey, 1<<20)
+	body, err := provider.FetchAttestationJSON(ctx, a.client, endpoint.String(), a.apiKey, limit)
 	if err != nil {
 		return nil, fmt.Errorf("venice: %w", err)
+	}
+	if route.Protocol == "near-v4" {
+		return parseV4(body, route, nonce)
 	}
 	if err := checkEnvelope(body, route); err != nil {
 		return nil, err

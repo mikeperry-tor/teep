@@ -398,6 +398,13 @@ probe without retry.
 
 ### Venice and NanoGPT
 
+On Venice sealed chat, an HTTP 421 JSON error with type
+`invalid_request_error` and code `e2ee_attestation_stale` invalidates the
+authorization generation that sent the request. The next request needs
+a current authorization. Teep does not repeat the failed chat.
+Venice v1 has no such rejection.
+
+
 Venice without E2EE and NanoGPT run `relayWithRetry` with `maxRelayAttempts = 1` and
 `doUpstreamRoundtrip` with `maxAttempts = 1`. Neither retries inference on
 transport errors, HTTP errors, key rejections, or decryption failures, and

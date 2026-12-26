@@ -131,7 +131,8 @@ const (
 	AuthorizationKeyEHBP
 	// AuthorizationKeyACIv2 is a secp256k1 key of E2EE v2.
 	AuthorizationKeyACIv2
-	// AuthorizationKeyVenice is an uncompressed secp256k1 key for Venice v1.
+	// AuthorizationKeyVenice selects a key without a TLS pin. The route
+	// requires secp256k1 for v1 or an Ed25519 model key for sealed chat.
 	AuthorizationKeyVenice
 )
 
@@ -159,6 +160,8 @@ func NoUnprobedModels(string) (string, bool) { return "", false }
 // The zero value is not useful; construct with registry.New or fill fields directly.
 type Provider struct {
 	NearV4Selected func(string) bool
+	// NearV4RelayModel maps an exact relay ID to its configured sealed model.
+	NearV4RelayModel func(string) string
 	// Name is the canonical provider identifier (e.g. "venice", "neardirect").
 	Name string
 
@@ -362,5 +365,5 @@ func (p *Provider) UsesAuthorization(encrypted bool) bool {
 
 // UsesNearV4 selects sealed chat before authorization for an exact model.
 func (p *Provider) UsesNearV4(model string) bool {
-	return p.NearV4Selected != nil && p.NearV4Selected(model)
+	return p.NearV4Selected != nil && p.NearV4Selected(model) || p.NearV4RelayModel != nil && p.NearV4RelayModel(model) != ""
 }

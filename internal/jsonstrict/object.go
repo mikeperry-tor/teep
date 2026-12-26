@@ -87,3 +87,18 @@ func refuseCaseFoldedAliases(data []byte, target any) error {
 	}
 	return nil
 }
+
+// RawFields retains the exact member values of a bounded object. Callers
+// validate the known names and types with UnmarshalObject before use.
+func RawFields(data []byte) (map[string]json.RawMessage, error) {
+	var obj struct {
+		Fields map[string]json.RawMessage `json:"fields"`
+	}
+	if _, _, err := Unmarshal(append(append([]byte(`{"fields":`), data...), '}'), &obj); err != nil {
+		return nil, err
+	}
+	if obj.Fields == nil {
+		return nil, errors.New("expected JSON object")
+	}
+	return obj.Fields, nil
+}

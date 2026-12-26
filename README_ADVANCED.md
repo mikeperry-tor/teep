@@ -15,19 +15,23 @@ Most providers use Intel TDX for CPU attestation and NVIDIA confidential computi
 
 ### Venice AI (E2EE)
 
-Teep uses [Venice v1](docs/providers/venice/venice_support.md) for encrypted
+An explicit [Venice near-v4 route](docs/providers/venice/venice_support.md#sealed-chat-through-near)
+encrypts the normalized chat body to an Ed25519 model key. The relay
+TLS certificate has no quote binding.
+
+By default, teep uses [Venice v1](docs/providers/venice/venice_support.md) for encrypted
 chat. The TDX quote binds the client nonce and the address of the
 secp256k1 key. The quote covers the model VM on dstack routes and the
 [gateway](docs/attestation_gaps/aci_gateway.md) on ACI/1 compatibility
 routes. The binding does not prove where the private key was generated
 or who else holds a copy.
 
-Teep uses a fresh ECDH key pair for each message and AES-256-GCM to
+On Venice v1, teep uses a fresh ECDH key pair for each message and AES-256-GCM to
 encrypt `messages[].content` (a string or serialized array). **Keep
 confidential data out of tool arguments, reasoning fields and other
 unprotected fields.** The relay can read those fields after TLS termination.
 
-Teep supplies a separate session public key for response content.
+Venice v1 uses a separate session public key for response content.
 The relay can substitute that key. Successful decryption does not
 authenticate the sender. See [field coverage](docs/api_support.md#venice).
 
@@ -157,7 +161,7 @@ This provides true end-to-end encryption: the shared secret is derived between t
 
 | Provider | Attestation | Channel Security | REPORTDATA Binding |
 |----------|-------------|------------------|--------------------|
-| Venice AI | dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | Message content only (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | dstack: the enclave key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
+| Venice AI | [Sealed routes](docs/providers/venice/venice_support.md#sealed-chat-through-near) use NEAR gateway and model quotes. For v1, dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence (absent from some responses) | Sealed chat or v1 message content only (secp256k1 ECDH + AES-256-GCM): dstack to the model enclave; ACI/1 to the gateway | Sealed chat binds Ed25519 addresses and the client nonce. For v1, dstack: the enclave key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
 | NEAR AI Direct | TDX + NVIDIA | TLS pinning (model subdomain) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
 | NEAR AI Cloud | TDX + NVIDIA | TLS pinning (gateway) | `sha256(signing_address ‖ tls_fingerprint)` + nonce |
 | NanoGPT | Chutes evidence relayed by NanoGPT: TDX + GPU evidence; dstack: TDX + NVIDIA; ACI/1: gateway TDX, plus relayed upstream GPU evidence | None (plaintext over TLS to NanoGPT). With `e2ee = true`, ACI/1 requires E2EE v2 (secp256k1) to the gateway; NanoGPT does not forward it, so no model is served | Chutes evidence: not verifiable (the relayed response carries no `e2e_pubkey`); dstack: the signing key address and the client nonce; ACI/1: the gateway signing key address and the client nonce in the gateway quote |
@@ -166,7 +170,7 @@ This provides true end-to-end encryption: the shared secret is derived between t
 | Tinfoil Cloud | SEV-SNP | E2EE (HPKE X25519 + AES-256-GCM) | `sha256(algorithm URI ‖ nonce ‖ sha256(crypto_material) ‖ sha256(device_evidence))` in REPORTDATA[0:32], zeros in [32:64]; `crypto_material` holds the HPKE key and the TLS key fingerprint |
 | Tinfoil Direct (disabled since 2026-11-12) | SEV-SNP | E2EE (HPKE X25519 + AES-256-GCM) | `sha256(algorithm URI ‖ nonce ‖ sha256(crypto_material) ‖ sha256(device_evidence))` in REPORTDATA[0:32], zeros in [32:64]; `crypto_material` holds the HPKE key and the TLS key fingerprint |
 
-For Venice and NanoGPT dstack and gateway quotes, teep checks the
+For Venice v1 and NanoGPT dstack and gateway quotes, teep checks the
 last 20 bytes of Keccak-256 of the uncompressed secp256k1 public key
 without its `04` prefix at REPORTDATA offsets 0–19. It checks the client
 nonce at offsets 32–63.
@@ -236,11 +240,16 @@ On AMD SEV-SNP, a failed certificate retrieval and a rejected certificate or rep
 | 43 | `event_log_integrity` | TDX event log replayed: `RTMR_new = SHA384(RTMR_old ‖ digest)` starting from 48 zero bytes. All 4 replayed RTMRs match quote. Proves the log is authentic and complete. |
 | 44 | `compose_manager_quote` | Teep requires compose-manager checks for NEAR and Venice dstack. It also checks supplied manager evidence or a verified model compose manifest that lists nearaidev/compose-manager-launcher. The manager can start services after boot, outside the initial compose measurements. Teep checks both TDX quotes for valid Intel chains, signatures and disabled debug mode. MRTD, MRSEAM, MRSIGNERSEAM, MRCONFIGID, MROWNER, MROWNERCONFIG, RTMR0-3, TD_ATTRIBUTES, XFAM and TEE_TCB_SVN must match. Manager REPORTDATA must contain the SHA-256 digest of the canonical action log followed by the client nonce. Equal measurements cannot prove a single TD because the host supplies the seed for the dstack instance ID. |
 | 45 | `compose_manager_tcb` | Teep requires compose-manager checks for NEAR and Venice dstack. It also checks supplied manager evidence or a verified model compose manifest that lists nearaidev/compose-manager-launcher. Teep requires UpToDate status from Intel PCS for the manager quote. Offline mode skips this check. |
-| 46 | `compose_manager_actions` | Teep requires compose-manager checks for NEAR and Venice dstack. It also checks supplied manager evidence or a verified model compose manifest that lists nearaidev/compose-manager-launcher. Teep checks each compose_stage and compose_up file against its logged digest at the specified commit in nearai/cvm-compose-files. Each service must pin its image by digest. Builds, extends, include, interpolated images and unknown actions fail. Each compose_manager_started image must pin nearaidev/compose-manager by digest. A file that teep cannot verify fails the check, including offline. Venice dstack enforces this factor by default. NearDirect and NearCloud allow it to fail. GitHub can serve a fork commit, so a match cannot prove publication by NEAR. The check omits service commands, entrypoints, mounts, privileges and image repositories. Other callers of dstack GetQuote in the TD can also bind an action log. See [NEAR compose-manager deployments](docs/attestation_gaps/near_compose_manager.md). |
+| 46 | `compose_manager_actions` | Teep requires compose-manager checks for NEAR and Venice dstack. It also checks supplied manager evidence or a verified model compose manifest that lists nearaidev/compose-manager-launcher. Teep checks each compose_stage and compose_up file against its logged digest at the specified commit in nearai/cvm-compose-files. Each service must pin its image by digest. Builds, extends, include, interpolated images and unknown actions fail. Each compose_manager_started image must pin nearaidev/compose-manager by digest. A file that teep cannot verify fails the check, including offline. Venice v1 dstack enforces this factor by default. NearDirect, NearCloud and Venice sealed chat allow it to fail by default. GitHub can serve a fork commit, so a match cannot prove publication by NEAR. The check omits service commands, entrypoints, mounts, privileges and image repositories. Other callers of dstack GetQuote in the TD can also bind an action log. See [NEAR compose-manager deployments](docs/attestation_gaps/near_compose_manager.md). |
 
 ### Tier 4: Gateway Attestation
 
-Verifies the TEE gateway itself, for providers that route through one:
+Teep verifies the gateway for [Venice sealed chat](docs/providers/venice/venice_support.md#sealed-chat-through-near)
+with separate Intel TDX quotes for the gateway and model instances.
+The default policy allows a failed gateway REPORTDATA binding. The
+model key binding must pass on every instance before teep can encrypt.
+
+Other providers and routes with gateway evidence include
 `nearcloud` (`cloud-api.near.ai`, Intel TDX), `tinfoil_v3_cloud`
 (`inference.tinfoil.sh`, AMD SEV-SNP), and the ACI/1 models of Venice, Phala
 Cloud, and NanoGPT (`private-ai-gateway`, Intel TDX). For `tinfoil_v3_cloud`,
@@ -253,7 +262,7 @@ attested upstream sessions under `aci_session_verified` and
 
 | # | Factor | Description |
 |---|--------|-------------|
-| 47 | `gateway_nonce_match` | Compares the gateway echo with the client nonce. NEAR Cloud checks separate model and gateway echoes of one client nonce. An echo alone cannot prove freshness. ACI compatibility routes use the same echo for both nonce checks. A missing or mismatched ACI echo fails even if gateway_tee_reportdata_binding passes. Venice ACI enforces both echoes by default. NanoGPT ACI and Phala Cloud allow both to fail. |
+| 47 | `gateway_nonce_match` | Compares the gateway echo with the client nonce. NEAR Cloud and Venice sealed chat check separate model and gateway echoes of one client nonce. An echo alone cannot prove freshness. ACI compatibility routes use the same echo for both nonce checks. A missing or mismatched ACI echo fails even if gateway_tee_reportdata_binding passes. Venice ACI enforces both echoes by default. NanoGPT ACI and Phala Cloud allow both to fail. |
 | 48 | `gateway_tee_quote_present` | Checks for a TDX quote or SEV-SNP report. Separate factors check its structure, certificate chain and signature. |
 | 49 | `gateway_tee_quote_structure` | Checks that teep can parse an Intel TDX quote (QuoteV4 or QuoteV5) or an AMD SEV-SNP report. |
 | 50 | `gateway_tee_cert_chain` | Checks the certificate chain against the Intel or AMD root. Offline mode skips AMD verification that requires the AMD Key Distribution Service. |
@@ -262,7 +271,7 @@ attested upstream sessions under `aci_session_verified` and
 | 53 | `gateway_tee_measurement` | Checks configured TDX MRSEAM and MRTD allowlists. Without either list teep skips this TDX check. For Tinfoil Cloud, teep compares the SEV-SNP launch measurement with the router reference and applies any configured measurement pin. NEAR Cloud and the ACI routes of Venice, Phala Cloud and NanoGPT allow this factor to fail by default. |
 | 54 | `gateway_tee_hardware_config` | Checks TDX RTMR0 against the configured hardware allowlist. Without that list teep skips the TDX check. For SEV-SNP, guest policy must allow SMT and disable debug, the migration agent and single-socket mode. Firmware build and version must meet the minimums. |
 | 55 | `gateway_tee_boot_config` | Gateway RTMR[1] and RTMR[2] match the boot config allowlists. Not applicable to an SEV-SNP gateway, whose launch measurement (`gateway_tee_measurement`) covers the boot. |
-| 56 | `gateway_tee_reportdata_binding` | NEAR Cloud binds the SHA-256 digest of the signing address and TLS fingerprint followed by the client nonce. Venice and NanoGPT ACI compatibility routes bind the secp256k1 address and nonce. They do not bind the relay TLS key. Phala Cloud binds the SHA-256 digest of the canonical ACI statement over the keyset digest and nonce. Tinfoil Cloud binds the algorithm, nonce and hashes of the endorsed crypto_material and device_evidence sections, including the HPKE key. |
+| 56 | `gateway_tee_reportdata_binding` | NEAR Cloud binds the SHA-256 digest of the signing address and TLS fingerprint followed by the client nonce. Venice sealed chat binds the gateway Ed25519 address followed by the client nonce. Venice and NanoGPT ACI compatibility routes bind the secp256k1 address and nonce. They do not bind the relay TLS key. Phala Cloud binds the SHA-256 digest of the canonical ACI statement over the keyset digest and nonce. Tinfoil Cloud binds the algorithm, nonce and hashes of the endorsed crypto_material and device_evidence sections, including the HPKE key. |
 | 57 | `gateway_compose_binding` | Gateway TDX MRConfigID binds `sha256(app_compose)`: version 1 holds it, and version 3 holds the dstack launch document that contains it. The `app_compose` rules of `compose_binding` apply. When `gateway_compose_hash_allow` is set for the provider, the hash must also be in that list. When `gateway_compose_template_allow`, `gateway_launcher_digest_allow` and `gateway_min_commit` are set, the compose must also pass the [template rule](docs/measurement_allowlists.md#gateway-policy). With either policy set, an SEV-SNP gateway fails. Enforced for Venice, Phala Cloud, and NanoGPT ACI/1 — the gateway publishes its manifest with digest-pinned images. |
 | 58 | `gateway_cpu_id_registry` | Gateway CPU PPID verified against the Proof of Cloud registry. |
 | 59 | `gateway_event_log_integrity` | Gateway event log replayed; all 4 RTMRs match the gateway TDX quote. |
@@ -372,7 +381,7 @@ Provider evidence determines the scope of these checks:
 | --- | --- |
 | NearDirect | Model-tier compose and component policy. See [policy](internal/provider/neardirect/policy.go) and [NEAR reference](docs/providers/near/near_attestation.md). |
 | NearCloud | Extends the model policy with gateway components. Model and gateway compose bindings remain separate even when digest retrievals are shared. See [policy](internal/provider/nearcloud/policy.go) and [NEAR reference](docs/providers/near/near_attestation.md). |
-| Venice | Includes `neardirect.SupplyChainPolicy()` for dstack evidence and `aci.GatewayImages()` (`ComposeBindingOnly`) for ACI/1 in [policy](internal/provider/venice/policy.go); ACI/1 responses attest only the gateway, not model-host software (see [ACI/1 trust boundaries](docs/attestation_gaps/aci_gateway.md)). |
+| Venice | Sealed chat uses the NEAR Cloud supply chain policy. The v1 policy includes `neardirect.SupplyChainPolicy()` for dstack evidence and `aci.GatewayImages()` (`ComposeBindingOnly`) for ACI/1 in [policy](internal/provider/venice/policy.go); ACI/1 responses attest only the gateway, not model-host software (see [ACI/1 trust boundaries](docs/attestation_gaps/aci_gateway.md)). |
 | Tinfoil | Signed release evidence and measurement matching use the Tinfoil pathway. Cloud authenticates the router (`tinfoil_v3_direct` is currently disabled). See [policy](internal/provider/tinfoil/policy.go) and [Tinfoil reference](docs/providers/tinfoil/tinfoil_support.md). |
 | NanoGPT | Uses `ComposeBindingOnly` for dStack model-tier images (tag-based references do not establish immutable image identity) and ACI/1 `private-ai-gateway` images (`aci.GatewayImages()`). See [policy](internal/provider/nanogpt/policy.go) and [NanoGPT reference](docs/providers/nanogpt/nanogpt_support.md). |
 | Chutes | Uses `NoSupplyChainPolicy()` in [proxy](internal/proxy/proxy.go) and [verify](internal/verify/factory.go), so teep performs no client-verified image provenance check for Chutes (see [sek8s evidence limitations](docs/attestation_gaps/sek8s_integrity.md)). |

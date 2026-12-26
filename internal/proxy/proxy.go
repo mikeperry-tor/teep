@@ -884,6 +884,7 @@ func (s *Server) fetchAndVerify(ctx context.Context, prov *provider.Provider, up
 }
 
 func (s *Server) fetchVerified(ctx context.Context, prov *provider.Provider, upstreamModel string, failure func(string, error)) (*attestation.VerificationReport, *attestation.RawAttestation, attestation.AdmissionTime, error) {
+	prov = registry.ForModel(prov, s.cfg, upstreamModel)
 	if prov.Attester == nil {
 		err := errors.New("provider has no Attester")
 		slog.ErrorContext(ctx, "provider has no Attester", "provider", prov.Name, "model", upstreamModel, "err", err)

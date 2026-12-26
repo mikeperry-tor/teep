@@ -106,3 +106,6 @@ func (k AuthorizationKey) EvidenceScope() AuthorizationKey {
 	}
 	return k
 }
+
+// UsesNearV4 identifies the protocol selected before authorization.
+func (k AuthorizationKey) UsesNearV4() bool { return k.nearV4 }

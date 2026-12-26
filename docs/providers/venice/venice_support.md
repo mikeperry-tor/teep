@@ -3,7 +3,7 @@
 Configure `[providers.venice]` with `api_key_env = "VENICE_API_KEY"` or use
 the [environment setup](../../../README.md). The default origin is
 `https://api.venice.ai`. Both configurations enable E2EE by default.
-With `e2ee = false`, the relay can read the entire chat over its TLS
+On v1 routes with `e2ee = false`, the relay can read the entire chat over its TLS
 connection. This setting controls proxy encryption. Standalone verification
 can still send a synthetic encrypted chat to test the key.
 
@@ -25,8 +25,8 @@ The proxy and standalone verification each make at most one
 [inference attempt](../../transport/retries.md#venice-and-nanogpt),
 even if connection setup fails. The [Venice migration guide](https://docs.venice.ai/guides/features/e2ee-migration)
 specifies HTTP 421 with `e2ee_attestation_stale` for sealed `near-v4`.
-It does not specify a structured stale-key error for the v1 routes
-that teep uses. Teep does not infer key rejection from an HTTP status
+The proxy discards the used authorization on this [specific refusal](../../transport/retries.md#venice-and-nanogpt).
+The guide specifies no structured stale-key error for v1. Teep does not infer key rejection from an HTTP status
 or error text.
 
 ## Demonstrate the verification gaps
@@ -86,7 +86,7 @@ Chat, `/explore/attest` and report requests return HTTP 400 with
 HTTP 200 with `error` set to `HTTP 400` in the [Explore result](../../transport/README.md).
 
 Both `serve` and `verify` require an exact match, including case, with
-E2EE on or off. Teep requests `/api/v1/tee/attestation` with the model
+E2EE on or off. For v1, teep requests `/api/v1/tee/attestation` with the model
 and a fresh client nonce. It requires an ECDSA secp256k1 key. The quote
 does not prove that the upstream ran the requested model. The local
 mapping prevents the response from selecting a different verifier.
@@ -100,7 +100,8 @@ With E2EE enabled, chat and Explore share the report and key in one
 authorization. A report query reads the current generation for the
 configured authority. An explicit `authority` query is invalid. With
 E2EE disabled, the proxy uses the report cache. With encryption enabled,
-even an allowed REPORTDATA failure prevents key admission. The proxy
+a failed REPORTDATA binding for the encryption key prevents key
+admission even if the policy allows that failure. The proxy
 returns HTTP 502 without sending inference if it cannot authenticate the
 key of an otherwise allowed report.
 
@@ -110,7 +111,7 @@ Other models can still verify independently. This scope does not
 establish which requests share a quota at Venice.
 
 The [authorization store](../../transport/README.md) identifies the
-Venice key by configured authority and exact model. A key-only authorization
+Venice key by configured authority, protocol and exact model. A key-only authorization
 does not establish a TLS pin. The one-hour limit on reuse bounds the time
 before a new verification. It cannot detect a [workload change](../../attestation_gaps/near_compose_manager.md#post-verification-deployments-are-invisible-to-check-once-verifiers)
 while the authorization remains valid. The compatibility gateway can supply
@@ -120,13 +121,69 @@ For ACI, online verification requires [gateway TCB and revocation checks](../../
 against Intel PCS. The absence of an inference host quote does not exempt the gateway.
 
 [Registry construction](../../../internal/provider/registry/registry.go) selects
-the Venice chat encryptor for both formats. It uses secp256k1 ECDH and
+the Venice chat encryptor for both v1 formats. It uses secp256k1 ECDH and
 AES-256-GCM. Only [chat completions](../../api_support.md#venice) are
 available. Teep encrypts message content and decrypts streamed content.
 Keep confidential data out of other fields. The relay terminates TLS and
 can replace the client response key. Successful decryption cannot establish
 who sent a response. Neither path proves [GPU location](../../attestation_gaps/gpu_cpu_binding.md)
 or the [loaded weights](../../attestation_gaps/model_weights.md).
+
+## Sealed chat through NEAR
+
+To use the [sealed protocol](../../api_support.md#nearcloud-sealed-chat),
+configure an explicit route with encryption enabled. This example
+replaces the default list with one model.
+
+```toml
+[providers.venice]
+api_key_env = "VENICE_API_KEY"
+e2ee = true
+
+[[providers.venice.routes]]
+model = "e2ee-qwen3-8-27b"
+upstream_model = "Qwen/Qwen3.8-27B"
+protocol = "near-v4"
+format = "near"
+```
+
+Teep selects the protocol before authorization. It requests
+`/api/v1/tee/attestation/near/4` with the public ID, Ed25519 and a fresh
+client nonce. The [parser](../../../internal/provider/venice/near_v4.go)
+requires the configured upstream name on every entry, matching counts,
+a matching flat copy of the first report and the same key on every
+instance. Each replica must also supply the [auxiliary OHTTP evidence](#dstack-evidence).
+Teep checks the signature and configuration copies separately for each
+replica. The auxiliary key cannot authorize chat. Teep checks the schema
+and protocol of any `server_verification`
+metadata and reports unknown fields through `response_schema`. The response
+can omit this object. Teep rejects JSON `null` anywhere in it, including
+array elements and unknown fields. Venice's
+assertions cannot pass a verification factor. Teep verifies the gateway
+and each model quote separately.
+REPORTDATA contains the 32-byte address and the client nonce. Each
+model address must equal the model key. The gateway address cannot
+authorize that key. The [NEAR gateway policy](../../../internal/provider/nearcloud/policy.go)
+applies to this route. A [repeated instance ID](../../attestation_gaps/near_gateway_integrity.md#multiple-inference-proxies-on-one-cvm)
+prevents authorization.
+
+Teep checks WebPKI for the relay connection. In online mode it also
+checks Certificate Transparency. `serve --offline` skips Certificate
+Transparency. The quotes do not bind the relay certificate. Native NEAR still requires TLS
+fingerprints. The relay sees the public ID in `X-Venice-Model-Id`,
+the protocol and public keys in `X-Venice-TEE-*`, and the upstream
+model and stream flag in the outer body. Teep seals the normalized
+chat with the upstream ID and authenticates `/v1/chat/completions`.
+It sends the envelope to `/api/v1/chat/completions`. The shared codec
+authenticates buffered replies and streaming completion. Teep does
+not verify a Venice receipt or prove the exact bytes forwarded after
+decryption. Capture and replay are unavailable. No failure selects v1
+or triggers a second inference attempt.
+
+The sealed route adds `compose_manager_actions` to the Venice default
+`allow_fail` list. A [local build](../../attestation_gaps/near_compose_manager.md)
+can leave the running image unverified. The failed factor remains in
+the report. An explicit provider or global list replaces these defaults.
 
 ## Dstack evidence
 

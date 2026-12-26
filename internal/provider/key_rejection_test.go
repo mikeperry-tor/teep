@@ -227,3 +227,31 @@ func TestNearV4Rejection(t *testing.T) {
 		}
 	}
 }
+
+func TestSealedRelayRejection(t *testing.T) {
+	const stale = `{"error":{"type":"invalid_request_error","message":"test","code":"e2ee_attestation_stale"}}`
+	p := &Provider{AuthorizationKey: AuthorizationKeyVenice, ChatPath: "/api/v1/chat/completions", NearV4RelayModel: func(m string) string {
+		if m == "sealed" {
+			return "org/model"
+		}
+		return ""
+	}}
+	for _, tc := range []struct {
+		model, path, body string
+		status            int
+		want, bad         bool
+	}{
+		{"sealed", p.ChatPath, stale, 421, true, false},
+		{"legacy", p.ChatPath, stale, 421, false, false},
+		{"sealed", "/v1/chat/completions", stale, 421, false, false},
+		{"sealed", p.ChatPath, stale, 400, false, false},
+		{"sealed", p.ChatPath, strings.Replace(stale, "e2ee_attestation_stale", "other", 1), 421, false, false},
+		{"sealed", p.ChatPath, strings.Replace(stale, `"code":`, `"code":"wrong","code":`, 1), 421, false, true},
+	} {
+		resp := &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		got, err := InferenceRejection(resp, p, tc.path, tc.model)
+		if got != tc.want || (err != nil) != tc.bad {
+			t.Errorf("unexpected rejection decision %t, error %v", got, err)
+		}
+	}
+}

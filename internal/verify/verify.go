@@ -76,7 +76,7 @@ func (o *Options) newProvider() (*provider.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("provider %q: %w", o.ProviderName, err)
 	}
-	return p, nil
+	return registry.ForModel(p, o.Config, o.ModelName), nil
 }
 
 // CfgLoader loads config and provider for the named provider.

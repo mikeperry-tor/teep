@@ -123,8 +123,10 @@ rtmr2_allow = [
 
 ### Gateway policy
 
-For providers with a separate gateway CVM (nearcloud, and Venice, Phala
-Cloud and NanoGPT for their ACI/1 models):
+Use gateway overrides for NearCloud and for ACI/1 models on Venice,
+Phala Cloud and NanoGPT. [Venice sealed routes](providers/venice/venice_support.md#sealed-chat-through-near)
+use the NearCloud gateway defaults and the Venice gateway overrides.
+A Venice override applies to both gateway formats.
 
 ```toml
 [providers.nearcloud.policy]

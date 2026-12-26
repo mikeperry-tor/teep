@@ -412,10 +412,10 @@ func TestSharedGatewayHelp(t *testing.T) {
 	for name, terms := range map[string][]string{
 		attestation.FactorCMQuote:      {"Venice dstack", "NEAR", "nonce"},
 		attestation.FactorCMTCB:        {"Venice dstack", "NEAR", "UpToDate"},
-		attestation.FactorCMActions:    {"Venice dstack enforces", "NearDirect and NearCloud allow", "fork"},
-		attestation.FactorGWReportData: {"NEAR Cloud", "Venice", "NanoGPT", "secp256k1", "Phala Cloud", "keyset digest", "Tinfoil Cloud", "HPKE"},
+		attestation.FactorCMActions:    {"Venice v1 dstack enforces", "NearDirect, NearCloud and Venice sealed chat allow", "fork"},
+		attestation.FactorGWReportData: {"NEAR Cloud", "Venice sealed chat binds the gateway Ed25519 address", "Venice and NanoGPT ACI", "secp256k1", "Phala Cloud", "keyset digest", "Tinfoil Cloud", "HPKE"},
 		attestation.FactorNonceMatch:   {"Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
-		attestation.FactorGWNonceMatch: {"model and gateway echoes of one client nonce", "Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
+		attestation.FactorGWNonceMatch: {"NEAR Cloud and Venice sealed chat check separate model and gateway echoes of one client nonce", "Venice ACI enforces", "NanoGPT ACI and Phala Cloud allow"},
 	} {
 		f, ok := findFactorByName(name)
 		for _, term := range terms {

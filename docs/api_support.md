@@ -114,7 +114,7 @@ delivery or confirmation. Teep requires exact names for protected
 fields, including nested tool arguments and NEAR log probability
 tokens and bytes. An independent metadata error cannot excuse a
 cleartext protected field. The probe counts only decrypted delta
-fields from accepted events. Venice leaves log probabilities unverified.
+fields from accepted events. Venice v1 leaves log probabilities unverified.
 
 ### Response checks
 
@@ -510,6 +510,11 @@ and error events, remain visible. See [stream completion](providers/chutes/chute
 
 **Upstream:** Venice TEE API, typically at `https://api.venice.ai`.
 
+[Explicit near-v4 routes](providers/venice/venice_support.md#sealed-chat-through-near)
+seal the chat body, including tools, and authenticate the response.
+They preserve the requested stream mode. The following field coverage
+applies to the default v1 routes.
+
 **E2EE protocol:** secp256k1 ECDH + AES-256-GCM (field-level encryption).
 
 **Connection model:** Standard TLS with E2EE field encryption. Streaming is forced when E2EE is active.
@@ -697,7 +702,7 @@ The gateway encrypts each response field to the supplied public key with a fresh
 
 ## E2EE Protocol Comparison
 
-| Property | NearDirect / NearCloud (v3) | Venice | Chutes | Tinfoil |
+| Property | NearDirect / NearCloud (v3) | Venice v1 | Chutes | Tinfoil |
 |---|---|---|---|---|
 | Encryption scope | Per-field (requests; most responses) | Per-field (`messages[].content` only) | Full-body | Full-body |
 | Key exchange | ECDH (Ed25519→X25519) | ECDH (secp256k1) | ML-KEM-768 (post-quantum) | HPKE X25519 (RFC 9180) |

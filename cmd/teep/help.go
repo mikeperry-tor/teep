@@ -503,8 +503,9 @@ var factorRegistry = []factorInfo{
 			"image by digest. Builds, extends, include, interpolated images and unknown " +
 			"actions fail. Each compose_manager_started image must pin " +
 			"nearaidev/compose-manager by digest. A file that teep cannot verify fails the " +
-			"check, including offline. Venice dstack enforces this factor by default. " +
-			"NearDirect and NearCloud allow it to fail. GitHub can serve a fork commit, so " +
+			"check, including offline. Venice v1 dstack enforces this factor by default. " +
+			"NearDirect, NearCloud and Venice sealed chat allow it to fail by default. " +
+			"GitHub can serve a fork commit, so " +
 			"a match cannot prove publication by NEAR. The check omits service commands, " +
 			"entrypoints, mounts, privileges and image repositories. Other callers of " +
 			"dstack GetQuote in the TD can also bind an action log.",
@@ -514,8 +515,8 @@ var factorRegistry = []factorInfo{
 		Name:    attestation.FactorGWNonceMatch,
 		Tier:    4,
 		Summary: "Gateway nonce matches the client challenge",
-		Description: "Compares the gateway echo with the client nonce. NEAR Cloud checks separate " +
-			"model and gateway echoes of one client nonce. " + nonceScope,
+		Description: "Compares the gateway echo with the client nonce. NEAR Cloud and Venice sealed " +
+			"chat check separate model and gateway echoes of one client nonce. " + nonceScope,
 	},
 	{
 		Name:        attestation.FactorGWQuotePresent,
@@ -578,7 +579,8 @@ var factorRegistry = []factorInfo{
 		Tier:    4,
 		Summary: "Gateway REPORTDATA binds the client nonce and route evidence",
 		Description: "NEAR Cloud binds the SHA-256 digest of the signing address and TLS fingerprint " +
-			"followed by the client nonce. Venice and NanoGPT ACI compatibility routes bind " +
+			"followed by the client nonce. Venice sealed chat binds the gateway Ed25519 " +
+			"address followed by the client nonce. Venice and NanoGPT ACI compatibility routes bind " +
 			"the secp256k1 address and nonce. They do not bind the relay TLS key. Phala " +
 			"Cloud binds the SHA-256 digest of the canonical ACI statement over the keyset " +
 			"digest and nonce. Tinfoil Cloud binds the algorithm, nonce and hashes of the " +

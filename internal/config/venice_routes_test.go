@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/13rac1/teep/internal/attestation"
@@ -53,5 +54,25 @@ func TestVeniceRoutes(t *testing.T) {
 		if _, err := CompileVeniceRoutes(origin, routes); err == nil {
 			t.Errorf("accepted invalid routes %v", routes)
 		}
+	}
+}
+
+func TestVeniceSealedPolicy(t *testing.T) {
+	r := VeniceRoute{"alias", "org/model", "near-v4", attestation.FormatNear}
+	if _, err := CompileVeniceRoutes("https://api.venice.ai", []VeniceRoute{r}); err != nil {
+		t.Fatal(err)
+	}
+	if CheckVeniceEncryption([]VeniceRoute{r}) == nil {
+		t.Fatal("allowed disabled encryption")
+	}
+	cfg := &Config{}
+	for _, f := range []attestation.BackendFormat{attestation.FormatDstack, attestation.FormatNear} {
+		if slices.Contains(MergedAllowFail("venice", f, cfg, false), attestation.FactorCMActions) != (f == attestation.FormatNear) {
+			t.Fatal("unexpected action policy")
+		}
+	}
+	cfg.ProviderAllowFail = map[string][]string{"venice": {}}
+	if len(MergedAllowFail("venice", r.Format, cfg, false)) != 0 {
+		t.Fatal("ignored explicit policy")
 	}
 }

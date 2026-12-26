@@ -17,6 +17,9 @@ func InferenceRejection(resp *http.Response, prov *Provider, path, model string)
 	if prov.UsesNearV4(model) && (resp == nil || resp.StatusCode != http.StatusMisdirectedRequest) {
 		return false, nil
 	}
+	if prov.NearV4RelayModel != nil && prov.UsesNearV4(model) && path == prov.ChatPath {
+		return relayStaleKey(resp)
+	}
 	return KeyRejection(resp, prov, path)
 }
 
@@ -212,4 +215,25 @@ func nearStaleKeyRejection(body []byte) (bool, error) {
 		return false, errors.New("malformed NEAR stale-key detail")
 	}
 	return *detail.Type == "provider_error" && *detail.Message == nearStaleKeyMessage, nil
+}
+
+// relayStaleKey recognizes the sealed relay's HTTP 421 error. The caller
+// discards the used authorization without a second inference attempt.
+func relayStaleKey(resp *http.Response) (bool, error) {
+	body, match, err := rejectionBody(resp, "application/json", true)
+	if err != nil || !match {
+		return false, err
+	}
+	var envelope struct {
+		Error struct {
+			Message *string `json:"message"`
+			Type    string  `json:"type"`
+			Code    string  `json:"code"`
+		} `json:"error"`
+	}
+	unknown, missing, err := jsonstrict.Unmarshal(body, &envelope)
+	if err != nil || len(unknown) > 0 || len(missing) > 0 || envelope.Error.Message == nil {
+		return false, errors.New("malformed sealed relay rejection")
+	}
+	return envelope.Error.Type == "invalid_request_error" && envelope.Error.Code == "e2ee_attestation_stale", nil
 }

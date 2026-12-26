@@ -66,7 +66,15 @@ func (o *Options) checkKeyProbe(route *provider.ResolvedRoute, raw *attestation.
 func probeVeniceKey(ctx context.Context, o *Options, route provider.ResolvedRoute, raw *attestation.RawAttestation) *attestation.E2EETestResult {
 	client := e2eeTestClient(ctx)
 	defer client.CloseIdleConnections()
-	probe, _, err := testStandaloneInference(ctx, o, route, raw, e2ee.NearModelKey{}, nil, client)
+	var key e2ee.NearModelKey
+	if o.prov.UsesNearV4(o.ModelName) {
+		var err error
+		key, err = e2ee.ParseNearModelKey(raw.SigningKey)
+		if err != nil {
+			return &attestation.E2EETestResult{Err: err}
+		}
+	}
+	probe, _, err := testStandaloneInference(ctx, o, route, raw, key, nil, client)
 	if err != nil {
 		return &attestation.E2EETestResult{Attempted: true, Err: err}
 	}

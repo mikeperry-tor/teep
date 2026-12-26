@@ -38,6 +38,16 @@ func (r VeniceRoutes) Resolve(model string) (VeniceRoute, error) {
 
 var veniceID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*)*$`)
 
+// CheckVeniceEncryption rejects sealed routes when encryption is disabled.
+func CheckVeniceEncryption(routes []VeniceRoute) error {
+	for _, r := range routes {
+		if r.Protocol == "near-v4" {
+			return errors.New("venice: near-v4 requires e2ee")
+		}
+	}
+	return nil
+}
+
 // CompileVeniceRoutes replaces the December 24 catalog as a unit. A custom
 // authority must have its own policy, even for a familiar model ID.
 func CompileVeniceRoutes(origin string, routes []VeniceRoute) (VeniceRoutes, error) {
@@ -53,8 +63,10 @@ func CompileVeniceRoutes(origin string, routes []VeniceRoute) (VeniceRoutes, err
 	}
 	byModel := make(map[string]VeniceRoute, len(routes))
 	for i, route := range routes {
-		if !veniceID.MatchString(route.Model) || !veniceID.MatchString(route.Upstream) || route.Protocol != "v1" || (route.Format != attestation.FormatDstack && route.Format != attestation.FormatACI1) {
-			return VeniceRoutes{}, fmt.Errorf("venice: route %d requires exact model and upstream IDs, protocol v1 and format dstack or aci/1", i+1)
+		v1 := route.Protocol == "v1" && (route.Format == attestation.FormatDstack || route.Format == attestation.FormatACI1)
+		v4 := route.Protocol == "near-v4" && route.Format == attestation.FormatNear
+		if !veniceID.MatchString(route.Model) || !veniceID.MatchString(route.Upstream) || (!v1 && !v4) {
+			return VeniceRoutes{}, fmt.Errorf("venice: route %d requires exact model and upstream IDs, v1 with dstack or aci/1, or near-v4 with near", i+1)
 		}
 		if _, dup := byModel[route.Model]; dup {
 			return VeniceRoutes{}, fmt.Errorf("venice: route %d repeats a model", i+1)

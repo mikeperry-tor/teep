@@ -190,3 +190,36 @@ func TestCompatibilityKeyCustodyRefusal(t *testing.T) {
 		t.Error("cached refused key")
 	}
 }
+
+func TestSealedRelayAuthorization(t *testing.T) {
+	p, v1, report, legacy := veniceAuthorizationFixture(t, attestation.FormatDstack)
+	p.NearV4RelayModel = func(string) string { return "org/model" }
+	_, key, err := resolveRequestRoute(t.Context(), p, "chat")
+	if err != nil || !key.UsesNearV4() || key == v1 || key.SingleflightKey() == v1.SingleflightKey() {
+		t.Fatal("shared authorization across protocols")
+	}
+	const public = "89154a43a47684742c3d1753252bb6f49f61da9d8c84fc9b1def2df130cb2d93"
+	policy := keyPolicyOf(p)
+	if _, err := newAuthorization(key, report, public, true, false, policy); err == nil {
+		t.Fatal("accepted v1 evidence")
+	}
+	report.BackendFormat = attestation.FormatNear
+	if _, err := newAuthorization(key, report, legacy, true, false, policy); err == nil {
+		t.Fatal("accepted v1 key")
+	}
+	if _, err := newAuthorization(v1, report, legacy, true, false, policy); err == nil {
+		t.Fatal("accepted sealed evidence on v1")
+	}
+	a, err := newAuthorization(key, report, public, true, false, policy)
+	if err != nil || !a.keyOnly || a.identity.Authority() != "" {
+		t.Fatal("invalid sealed authorization")
+	}
+	replica := report.Clone()
+	replica.Factors[0].Status = attestation.Fail
+	if err := report.MergeReplica("second", replica); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newAuthorization(key, report, public, true, true, policy); err == nil {
+		t.Fatal("accepted failing replica key binding")
+	}
+}

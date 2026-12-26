@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +80,7 @@ var providerDefaultAllowFail = map[string][]string{
 // for the models that do attest the inference host.
 var providerFormatDefaultAllowFail = map[string]map[attestation.BackendFormat][]string{
 	"venice": {
+		attestation.FormatNear: append(slices.Clone(attestation.VeniceDefaultAllowFail), attestation.FactorCMActions),
 		attestation.FormatACI1: attestation.VeniceACIDefaultAllowFail,
 	},
 	"phalacloud": {
@@ -463,6 +465,11 @@ func (f *tomlFile) applySettings(cfg *Config, meta *toml.MetaData) error {
 			origin := pc.BaseURL
 			if origin == "" {
 				origin = knownProviderDefaults[name].baseURL
+			}
+			if pc.E2EE != nil && !*pc.E2EE {
+				if err := CheckVeniceEncryption(pc.Routes); err != nil {
+					return err
+				}
 			}
 			if _, err := CompileVeniceRoutes(origin, pc.Routes); err != nil {
 				return fmt.Errorf("providers.%s.routes: %w", name, err)

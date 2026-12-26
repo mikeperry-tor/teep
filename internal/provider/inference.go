@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
 	"github.com/13rac1/teep/internal/attestation"
 	"github.com/13rac1/teep/internal/e2ee"
+	"github.com/13rac1/teep/internal/jsonstrict"
 	"github.com/13rac1/teep/internal/provider/aci"
 )
 
@@ -57,7 +59,7 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 	if route.Authority() == "" {
 		return nil, e2ee.EncryptResult{}, errors.New("inference requires a resolved route")
 	}
-	if prov.NearV4Selected != nil && (input.Model == "" || !prov.E2EE || route.Authority() != prov.StaticRoute.Authority()) {
+	if (prov.NearV4Selected != nil || prov.UsesNearV4(input.Model)) && (input.Model == "" || !prov.E2EE || route.Authority() != prov.StaticRoute.Authority()) {
 		return nil, e2ee.EncryptResult{}, errors.New("invalid NEAR v4 selection context")
 	}
 	if prov.ACISessions {
@@ -84,12 +86,15 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 			return nil, e2ee.EncryptResult{}, errors.New("inference requires an encryptor")
 		}
 		var err error
-		if prov.UsesNearV4(input.Model) {
+		switch {
+		case prov.NearV4RelayModel != nil && prov.UsesNearV4(input.Model):
+			encrypted, err = sealRelayedChat(prov, input)
+		case prov.UsesNearV4(input.Model):
 			if input.Endpoint != e2ee.EndpointChat || !prov.RoutesByModelKey || prov.AuthorizationKey != AuthorizationKeyNearModel || !prov.UsesTLSBinding {
 				return nil, e2ee.EncryptResult{}, e2ee.ErrEndpointNotCovered
 			}
 			encrypted, err = e2ee.SealNearChat(input.Body, input.ModelKey, input.Path, input.Model, input.Stream)
-		} else {
+		default:
 			encrypted, err = encryptInference(prov, input)
 		}
 		if err != nil {
@@ -102,7 +107,7 @@ func PrepareInference(ctx context.Context, prov *Provider, route ResolvedRoute, 
 		}
 		encrypted.ACIForwardedHash = digest
 	}
-	if !prov.UsesTLSBinding && prov.AuthorizationKey == AuthorizationKeyVenice && encrypted.Session == nil {
+	if !prov.UsesTLSBinding && prov.AuthorizationKey == AuthorizationKeyVenice && encrypted.Session == nil && encrypted.NearV4 == nil {
 		e2ee.ZeroSessions(encrypted.Session, encrypted.Chutes, encrypted.EHBP)
 		return nil, e2ee.EncryptResult{}, errors.New("key-only inference requires an encryption session")
 	}
@@ -133,6 +138,14 @@ func prepareInferenceRequest(ctx context.Context, prov *Provider, route Resolved
 		return nil, err
 	}
 	if v := encrypted.NearV4; v != nil {
+		if prov.NearV4RelayModel != nil {
+			req.Header.Set("X-Venice-Model-Id", input.Model)
+			req.Header.Set("X-Venice-Tee-E2ee-Version", "near-v4")
+			req.Header.Set("X-Venice-Tee-Signing-Algo", "ed25519")
+			req.Header.Set("X-Venice-Tee-Client-Pub-Key", v.ReplyKey())
+			req.Header.Set("X-Venice-Tee-Model-Pub-Key", input.ModelKey.Hex())
+			return req, nil
+		}
 		req.Header.Set("X-Encryption-Version", "4")
 		req.Header.Set("X-Client-Pub-Key", v.ReplyKey())
 		req.Header.Set("X-Signing-Algo", "ed25519")
@@ -225,4 +238,34 @@ func PrepareInferenceHeaders(req *http.Request, prov *Provider, session e2ee.Dec
 		e2eeHeaders.Set("X-Encrypt-All-Fields", "true")
 	}
 	return prov.Preparer.PrepareRequest(req, e2eeHeaders, meta, stream, endpointPath, authenticated)
+}
+
+// sealRelayedChat authenticates the upstream ID in both copies of the
+// request. Only the relay routing header uses the public ID.
+func sealRelayedChat(p *Provider, in *InferenceInput) (e2ee.EncryptResult, error) {
+	if in.Endpoint != e2ee.EndpointChat || in.Path != "/api/v1/chat/completions" || p.AuthorizationKey != AuthorizationKeyVenice || p.UsesTLSBinding || in.BackendFormat != attestation.FormatNear {
+		return e2ee.EncryptResult{}, e2ee.ErrEndpointNotCovered
+	}
+	var selector struct {
+		Model string `json:"model"`
+	}
+	if _, err := jsonstrict.UnmarshalObject(in.Body, &selector, "request"); err != nil || selector.Model != in.Model {
+		return e2ee.EncryptResult{}, errors.New("sealed chat model differs from relay route")
+	}
+	fields, err := jsonstrict.RawFields(in.Body)
+	if err != nil {
+		return e2ee.EncryptResult{}, errors.New("invalid sealed chat request")
+	}
+	upstream := p.NearV4RelayModel(in.Model)
+	model, err := json.Marshal(upstream)
+	if err != nil {
+		return e2ee.EncryptResult{}, err
+	}
+	fields["model"] = model
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return e2ee.EncryptResult{}, errors.New("cannot encode sealed chat request")
+	}
+	defer clear(body)
+	return e2ee.SealNearChat(body, in.ModelKey, "/v1/chat/completions", upstream, in.Stream)
 }

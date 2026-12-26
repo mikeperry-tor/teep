@@ -85,7 +85,16 @@ func newAuthorization(key provider.AuthorizationKey, report *attestation.Verific
 		if err := report.ValidateCompatibilityKey(); err != nil {
 			return nil, err
 		}
-		modelKey, err = validateAuthorizationKey(policy.kind, signingKey)
+		kind := policy.kind
+		if policy.keyOnly {
+			if key.UsesNearV4() != (report.BackendFormat == attestation.FormatNear) {
+				return nil, errors.New("authorization protocol differs from attestation")
+			}
+			if key.UsesNearV4() {
+				kind = provider.AuthorizationKeyNearModel
+			}
+		}
+		modelKey, err = validateAuthorizationKey(kind, signingKey)
 		if err != nil {
 			return nil, err
 		}

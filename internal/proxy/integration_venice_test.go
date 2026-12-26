@@ -210,3 +210,31 @@ func TestVeniceReportExpectations(t *testing.T) {
 		})
 	}
 }
+
+func TestIntegration_VeniceV4(t *testing.T) {
+	skipIntegration(t)
+	const upstream = "e2ee-qwen3-8-27b"
+	const model = "venice:" + upstream
+	cfg := integrationE2EEConfig(t)
+	cfg.Providers["venice"].Routes = []config.VeniceRoute{{Model: upstream, Upstream: "Qwen/Qwen3.8-27B", Protocol: "near-v4", Format: attestation.FormatNear}}
+
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			srv := newProxyServer(t, cfg)
+			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
+			defer cancel()
+			// Leave space for reasoning tokens before the final answer.
+			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":256}`, model, integrationPrompt, stream)
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, stream, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f, ok := findFactor(report.Factors, attestation.FactorE2EEUsable); !ok || f.Status != attestation.Pass || !strings.HasPrefix(f.Detail, "NEAR v4 ") {
+				t.Fatal("missing verified v4 response")
+			}
+			if report.Blocked() || report.Model != upstream || report.Provider != "venice" {
+				t.Fatal("unexpected Venice report")
+			}
+		})
+	}
+}
