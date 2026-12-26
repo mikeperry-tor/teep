@@ -140,10 +140,12 @@ func TestIntegration_Venice(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
 			defer cancel()
 			body := chatBodyForIntegration(model, tc.stream)
+			selection := noTools
 			if tc.tools {
+				selection = namedTool
 				body = toolChatBody(model, tc.stream)
 			}
-			result, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, tc.stream, tc.tools)
+			result, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, tc.stream, selection)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,7 +227,7 @@ func TestIntegration_VeniceV4(t *testing.T) {
 			defer cancel()
 			// Leave space for reasoning tokens before the final answer.
 			body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}],"stream":%v,"max_tokens":256}`, model, integrationPrompt, stream)
-			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, stream, false)
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, body, stream, noTools)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -82,7 +82,7 @@ func TestIntegration_PhalaCloud(t *testing.T) {
 			srv := newProxyServer(t, integrationPhalaCloudConfig(t))
 			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
 			defer cancel()
-			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, tc.stream), tc.stream, false)
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, tc.stream), tc.stream, noTools)
 			if err != nil {
 				t.Fatal(err)
 			}

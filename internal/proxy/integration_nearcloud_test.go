@@ -348,7 +348,7 @@ func runNearCloudE2EEStreamingWithTools(t *testing.T, proxyURL string) {
 	// Validate that tool-call function leaves are surfaced as plaintext after E2EE relay decryption.
 	resp := postChatWithTools(t, proxyURL, nearCloudIntegrationModel(), true)
 	defer resp.Body.Close()
-	if !assertStreamToolCallLeaves(t, resp, "nearcloud") {
+	if !assertStreamToolCallLeaves(t, resp, "nearcloud", namedTool) {
 		t.Fatal("nearcloud: expected at least one tool call in streaming tools integration test")
 	}
 }
@@ -357,7 +357,7 @@ func runNearCloudE2EENonStreamWithTools(t *testing.T, proxyURL string) {
 	t.Helper()
 	resp := postChatWithTools(t, proxyURL, nearCloudIntegrationModel(), false)
 	defer resp.Body.Close()
-	if !assertNonStreamToolCallLeaves(t, resp, "nearcloud") {
+	if !assertNonStreamToolCallLeaves(t, resp, "nearcloud", namedTool) {
 		t.Fatal("nearcloud: expected at least one tool call in non-stream tools integration test")
 	}
 }
@@ -635,7 +635,7 @@ func TestIntegration_NearCloudV4(t *testing.T) {
 			srv := newProxyServer(t, cfg)
 			ctx, cancel := context.WithTimeout(t.Context(), integrationRequestTimeout(t))
 			defer cancel()
-			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, stream), stream, false)
+			_, report, err := integrationChatAndReport(ctx, t, integrationClient, srv.URL, model, chatBodyForIntegration(model, stream), stream, noTools)
 			if err != nil {
 				t.Fatal(err)
 			}
